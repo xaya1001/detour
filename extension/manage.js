@@ -46,7 +46,7 @@ function showProxy(proxy) {
 }
 
 async function checkWebRtcControl() {
-  const { levelOfControl } = await chrome.privacy.network.webRTCIPHandlingPolicy.get({});
+  const { levelOfControl } = await chrome.privacy.network.webRTCIPHandlingPolicy.get({ incognito: chrome.extension.inIncognitoContext });
   el.webRtcControl.hidden = levelOfControl !== 'controlled_by_other_extensions';
 }
 
@@ -206,6 +206,7 @@ chrome.storage.onChanged.addListener((changes, area) => {
   render();
 });
 
+chrome.privacy.network.webRTCIPHandlingPolicy.onChange.addListener(checkWebRtcControl);
 localizePage();
 await Promise.all([load(), checkWebRtcControl()]);
 render();

@@ -7,14 +7,22 @@ const direct = document.getElementById('open-direct');
 const back = document.getElementById('go-back');
 const error = document.getElementById('confirm-error');
 
-function showError() {
-  error.textContent = t('confirmUnavailable');
+function showError(key = 'confirmUnavailable') {
+  error.textContent = t(key);
   error.hidden = false;
 }
 
+const resubmit = location.search === '?resubmit';
+if (resubmit) {
+  document.getElementById('resubmit').hidden = false;
+  auto.textContent = t('confirmAllowAuto');
+  direct.textContent = t('confirmAllowDirect');
+}
+
+let target;
 try {
   // The raw fragment keeps the original query string and fragment intact.
-  const target = new URL(location.hash.slice(1));
+  target = new URL(location.hash.slice(1));
   if (!['http:', 'https:'].includes(target.protocol)) throw new Error('Invalid destination');
   document.getElementById('target-host').textContent = target.hostname;
   document.getElementById('target-url').textContent = target.href;
@@ -25,12 +33,19 @@ try {
 
 async function open(action) {
   auto.disabled = direct.disabled = true;
+  error.hidden = true;
   try {
     const result = await chrome.runtime.sendMessage({ type: 'confirm-direct', action });
-    if (!result?.ok) showError();
+    if (result?.ok) {
+      if (resubmit) history.back();
+      else location.replace(target.href);
+      return;
+    }
+    showError(result?.error);
   } catch {
     showError();
   }
+  auto.disabled = direct.disabled = false;
 }
 
 auto.addEventListener('click', () => open('auto'));

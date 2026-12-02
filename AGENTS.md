@@ -11,7 +11,7 @@ The extension has no runtime dependencies and no build step; the only dev depend
 | `npm ci` | Bootstrap: install Playwright from the lockfile (no browsers) |
 | `npx playwright install chromium` | Install the Chromium build matching the locked Playwright (needed once for e2e) |
 | `npm test` | Unit tests in `test/` (seconds) |
-| `npm run test:e2e` | `e2e/`: loads the extension in Playwright Chromium with an English UI (about 15 s) |
+| `npm run test:e2e` | Load the extension in Playwright Chromium with an English UI and temporary regular and incognito windows |
 | `npm run check` | `npm test` + `npm run test:e2e`, the full gate |
 | `npm run package` | Build `dist/detour-<manifest version>.zip` (`extension/` contents and `LICENSE` at the zip root) |
 | `npm run update-psl` | Regenerate `extension/lib/psl-data.js` from publicsuffix.org (network); run `npm test` afterwards |
@@ -24,10 +24,11 @@ Node 26+ (Node 26 locally and in CI). E2E uses `channel: 'chromium'` (new headle
 
 ```text
 extension/
-  manifest.json      MV3 manifest; permissions proxy, privacy, storage, webRequest, declarativeNetRequestWithHostAccess; host_permissions <all_urls>; default_locale en; confirm.html is web-accessible
+  manifest.json      MV3 manifest; permissions proxy, privacy, storage, webRequest, webNavigation, declarativeNetRequestWithHostAccess; host_permissions <all_urls>; default_locale en; confirm.html is web-accessible
   _locales/          en and zh_CN messages.json (same keys and placeholders, checked by a unit test)
   lib/psl-data.js    Generated Public Suffix List rules (written only by scripts/update-psl.js)
   lib/rules.js       Pure logic, no Chrome APIs: normalization, registrable domain, list matching, proxy validation, PAC, per-mode proxy config, Direct confirmation/allow rules, global bypass, state sanitizing, badge
+  lib/page-store.js   Session storage for tab requests, redirect chains and committed documents
   lib/domain-store.js Cross-page domain mutations under a Web Lock, always reading fresh storage
   lib/i18n.js        chrome.i18n wrapper: t(), formatTime(), localizePage() fills data-i18n* attributes
   background.js      Service worker: storage -> chrome.proxy.settings.set; badges; passive onProxyError / webRequest listeners for the failure mark and page domains
@@ -46,9 +47,17 @@ docs/images/         README screenshots
 
 Dependencies point one way: `confirm.js` → `lib/i18n.js`; `background.js`, `popup.js`, `manage.js` → `lib/i18n.js`, `lib/rules.js` → `lib/psl-data.js`; the UI pages also use `lib/domain-store.js` → `lib/rules.js`. UI text lives only in `_locales`; pages and scripts hard-code no text in any language, and `badgeFor` receives an injected `msg` function.
 
-Fact owners: mode, domain list, proxy and latest failure time live in `chrome.storage.local` (keys in `STATE_KEYS` of `rules.js`: `mode`, `domains`, `proxy`, `lastProxyError`, `blockWebRtc`; `proxy` is `{scheme: 'socks5'|'http', host, port}` and falls back to `DEFAULT_PROXY` when missing or invalid). The popup and list page write domain changes through `domain-store.js`, using a shared Web Lock around fresh read–modify–write; the service worker listens to `storage.onChanged`, reapplies the proxy and refreshes badges, so changes apply immediately without the pages staying open. Page domains, including pending requests, are written by the service worker to `chrome.storage.session` (key `page:<tabId>`, value `{host: {proxied, failed}}`, every host), cleared on a new main-frame request (not on redirects of the same request; hops are recorded via `onBeforeRedirect`) and removed when the tab closes.
+Fact owners: mode, domain list, proxy and latest failure time live in `chrome.storage.local` (keys in `STATE_KEYS` of `rules.js`: `mode`, `domains`, `proxy`, `lastProxyError`, `blockWebRtc`; `proxy` is `{scheme: 'socks5'|'http', host, port}` and falls back to `DEFAULT_PROXY` when missing or invalid). The popup and list page write domain changes through `domain-store.js`, using a shared Web Lock around fresh read–modify–write; the service worker listens to `storage.onChanged`, reapplies the proxy and refreshes badges, so changes apply immediately without the pages staying open. The service worker publishes the visible document's hosts in `chrome.storage.session` under `page:<tabId>`, with a `{proxied, failed}` record for each host.
+Its `tracking:<tabId>` entry keeps request ownership and pending top-level redirect chains across worker restarts.
+A top-level commit saves the previous document's hosts under `history:<tabId>` and selects the new or restored document.
+Closing the tab clears all three entries.
 
-Direct confirmation is owned by `chrome.declarativeNetRequest`: one dynamic main-frame redirect rule follows the current Direct-mode list; higher-priority session allow rules hold each tab's confirmed entries. A mode change clears all allowances and closing a tab removes its rule. Session rules survive service-worker suspension and end at browser shutdown. Confirmation actions run in the service worker queue, and Auto routing is applied before opening the destination.
+In Direct mode, dynamic main-frame rules redirect listed GET and non-GET requests to the confirmation page.
+Higher-priority session rules allow confirmed entries per tab until a mode change, tab closure or browser shutdown.
+The worker validates the current top-level confirmation document before accepting either action.
+Auto approval verifies control and the effective PAC before clearing the guard.
+After approval, the confirmation document opens the GET destination or returns to the original page for form resubmission.
+Chrome runs the extension in split mode when incognito access is enabled, with shared local configuration.
 
 "Covered by the list" means `coveringEntries(domains, host)` is non-empty: the host equals an entry or is a subdomain of one. The popup checks the actual request host (not its registrable parent) for the current-site button (remove deletes every covering entry) and hides "Add" on a page-domain group when all its recorded hosts are covered; a registrable domain can sit under a listed public suffix (`avatars.githubusercontent.com` under `githubusercontent.com`), so exact-entry checks are wrong.
 
@@ -58,7 +67,7 @@ Direct confirmation rules and actions, request/page writes, proxy-failure change
 
 ## Test gates
 
-- `test/background.test.js` exercises pending requests, navigation/close races, error ordering, and independent settings failure handling with controlled Chrome events. Request contexts retain their page generation so old completions cannot repopulate a new document.
+- `test/background.test.js` exercises pending requests, navigation/close races, error ordering, and independent settings failure handling with controlled Chrome events. It verifies request ownership across worker restarts and confirmation checks against the live top-level document and effective proxy.
 
 - `npm test` covers: normalize/registrable-domain contract, subdomain matching (`notgoogle.com` does not match), covering entries under a listed public suffix, de-duplicated add, proxy validation (type, host, port) and fallback for invalid stored values, PAC in `node:vm` returning `SOCKS5 host:port` / `PROXY host:port` / `DIRECT`, PAC referencing no DNS helpers, per-mode proxy config and global bypass, connection-failure detection and page-domain grouping, import merge and export format, badge priority and uncovered count, en/zh_CN locale parity.
 - `npm run test:e2e` covers: routing in all three modes, page domains (proxied, direct, blocked, failed, redirect hops), uncovered-count badge (colors, drop after adding, mode switch, new page, non-web page reset), proxy failure badge and recovery, list page (single tab, add, undo remove, import/export), no missing UI text in popup and list page, proxy form (invalid port rejected, HTTP proxy used in Auto and Global), WebRTC switch.

@@ -121,15 +121,18 @@ export function matchesList(host, domains) {
   return coveringEntries(domains, host).length > 0;
 }
 
-/** One browser-owned redirect for listed top-level HTTP(S) navigations in Direct mode. */
+/** Non-GET navigations must be submitted by their original page after approval. */
 export function buildDirectConfirmRules({ mode, domains }, confirmUrl) {
   if (mode !== 'direct' || domains.length === 0) return [];
-  return [{
-    id: 1,
+  return [
+    { id: 1, page: confirmUrl, methods: { requestMethods: ['get'] } },
+    { id: 2, page: confirmUrl + '?resubmit', methods: { excludedRequestMethods: ['get'] } },
+  ].map(({ id, page, methods }) => ({
+    id,
     priority: 1,
-    action: { type: 'redirect', redirect: { regexSubstitution: `${confirmUrl}#\\1` } },
-    condition: { regexFilter: '^(https?://.*)$', requestDomains: [...domains], resourceTypes: ['main_frame'] },
-  }];
+    action: { type: 'redirect', redirect: { regexSubstitution: `${page}#\\1` } },
+    condition: { regexFilter: '^(https?://.*)$', requestDomains: [...domains], resourceTypes: ['main_frame'], ...methods },
+  }));
 }
 
 /** A tab may directly revisit the list entries it confirmed, including their subdomains. */
@@ -297,7 +300,7 @@ export function sanitizeState(raw) {
 // Network errors that mean the site could not be reached (blocked, reset, timed out, poisoned DNS/TLS),
 // as opposed to cancellations such as net::ERR_ABORTED or net::ERR_BLOCKED_BY_CLIENT.
 const CONNECTION_FAILURE_RE =
-  /^net::ERR_(CONNECTION_\w+|NAME_\w+|SSL_\w+|CERT_\w+|TIMED_OUT|EMPTY_RESPONSE|ADDRESS_UNREACHABLE|QUIC_PROTOCOL_ERROR|HTTP2_PROTOCOL_ERROR|PROXY_\w+|SOCKS_\w+|TUNNEL_CONNECTION_FAILED)$/;
+  /^net::ERR_(CONNECTION_\w+|NAME_\w+|SSL_\w+|CERT_\w+|TIMED_OUT|EMPTY_RESPONSE|ADDRESS_UNREACHABLE|QUIC_PROTOCOL_ERROR|HTTP2_PROTOCOL_ERROR|PROXY_\w+|SOCKS_\w+|TUNNEL_CONNECTION_FAILED|CONTENT_LENGTH_MISMATCH|INCOMPLETE_CHUNKED_ENCODING|INTERNET_DISCONNECTED|NETWORK_CHANGED)$/;
 
 export function isConnectionFailure(error) {
   return CONNECTION_FAILURE_RE.test(error);

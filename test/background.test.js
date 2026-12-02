@@ -6,16 +6,20 @@ function event() {
   return {
     addListener(fn, filter) { listeners.push({ fn, filter }); },
     fire(...args) {
+      let handled = false;
       for (const { fn, filter } of listeners) {
-        if (!filter?.types || filter.types.includes(args[0].type)) fn(...args);
+        if (!filter?.types || filter.types.includes(args[0].type)) handled = fn(...args) === true || handled;
       }
+      return handled;
     },
   };
 }
 const flush = async () => { for (let i = 0; i < 20; i++) await new Promise(setImmediate); };
 
-async function setup() {
+async function setup(savedSession = {}) {
   const changed = event();
+  const frames = new Map();
+  let activeFrame;
   function storage(initial = {}) {
     const data = structuredClone(initial);
     return {
@@ -24,48 +28,75 @@ async function setup() {
         return structuredClone(keys === null ? data : Object.fromEntries((Array.isArray(keys) ? keys : [keys]).filter((k) => k in data).map((k) => [k, data[k]])));
       },
       async set(values) { Object.assign(data, structuredClone(values)); },
-      async remove(key) { delete data[key]; },
+      async remove(keys) { for (const key of [keys].flat()) delete data[key]; },
     };
   }
   const chrome = {
-    storage: { local: storage({ mode: 'auto', domains: ['proxied.test'] }), session: storage(), onChanged: changed },
-    runtime: { onInstalled: event(), onStartup: event(), onMessage: event(), getURL: (file) => `chrome-extension://detour/${file}` },
+    storage: { local: storage({ mode: 'auto', domains: ['proxied.test'] }), session: storage(savedSession), onChanged: changed },
+    extension: { inIncognitoContext: false },
+    webNavigation: {
+      onCommitted: event(),
+      async getFrame({ documentId }) { return documentId ? frames.get(documentId) : activeFrame; },
+    },
+    runtime: {
+      onInstalled: event(), onStartup: event(), onMessage: event(), getURL: (file) => `chrome-extension://detour/${file}`,
+      getContexts: async ({ documentUrls }) => documentUrls.includes(activeFrame?.url) ? [activeFrame] : [],
+    },
     declarativeNetRequest: { updateDynamicRules: async () => {}, getSessionRules: async () => [], updateSessionRules: async () => {} },
     proxy: { settings: { set: async () => {} }, onProxyError: event() },
     privacy: { network: { webRTCIPHandlingPolicy: { set: async () => {}, clear: async () => {} } } },
     action: { setBadgeText: async () => {}, setBadgeBackgroundColor: async () => {}, setTitle: async () => {} },
-    tabs: { query: async () => [{ id: 1 }], onUpdated: event(), onRemoved: event() },
+    tabs: { get: async () => ({ url: activeFrame?.url }), query: async () => [{ id: 1 }], onUpdated: event(), onRemoved: event() },
     webRequest: Object.fromEntries(['onBeforeRequest', 'onBeforeRedirect', 'onCompleted', 'onErrorOccurred'].map((name) => [name, event()])),
     i18n: { getMessage: (key) => key },
   };
   globalThis.chrome = chrome;
   await import(`../extension/background.js?test=${Math.random()}`);
-  const request = (id, host, type = 'main_frame') => ({ requestId: id, tabId: 1, type, url: `http://${host}/`, fromCache: false });
-  return { chrome, request, hosts: () => chrome.storage.session.data['page:1'] ?? {} };
+  const request = (id, host, type = 'main_frame') => ({
+    requestId: id, tabId: 1, frameId: 0, type, url: `http://${host}/`, fromCache: false,
+    documentId: type === 'main_frame' ? undefined : activeFrame?.documentId,
+  });
+  function commit(url, documentId) {
+    activeFrame = { tabId: 1, frameId: 0, url, documentId, documentLifecycle: 'active' };
+    frames.set(documentId, activeFrame);
+    chrome.webNavigation.onCommitted.fire(activeFrame);
+  }
+  return { chrome, request, commit, hosts: () => chrome.storage.session.data['page:1'] ?? {} };
 }
 
-test('pending requests appear immediately and late requests cannot pollute a new page', async () => {
-  const { chrome: c, request, hosts } = await setup();
+test('only a committed navigation replaces the current document and its pending resources', async () => {
+  const { chrome: c, request, hosts, commit } = await setup();
   const old = request('old', 'old.direct.test');
   c.webRequest.onBeforeRequest.fire(old);
+  commit(old.url, 'old-doc');
   await flush();
-  assert.ok(hosts()['old.direct.test'], 'pending navigation must be visible');
   const asset = request('asset', 'slow.direct.test', 'image');
   c.webRequest.onBeforeRequest.fire(asset);
+  const noContent = request('empty', 'empty.direct.test');
+  c.webRequest.onBeforeRequest.fire(noContent);
+  c.webRequest.onCompleted.fire({ ...noContent, statusCode: 204 });
+  await flush();
+  assert.deepEqual(Object.keys(hosts()).sort(), ['old.direct.test', 'slow.direct.test']);
   const next = request('new', 'new.direct.test');
   c.webRequest.onBeforeRequest.fire(next);
   c.webRequest.onCompleted.fire(next);
+  commit(next.url, 'new-doc');
   c.webRequest.onErrorOccurred.fire({ ...asset, error: 'net::ERR_CONNECTION_RESET' });
   await flush();
   assert.deepEqual(Object.keys(hosts()), ['new.direct.test']);
+  commit(old.url, 'old-doc');
+  await flush();
+  assert.deepEqual(hosts()['slow.direct.test'], { proxied: false, failed: true });
+  assert.deepEqual(Object.keys(hosts()).sort(), ['old.direct.test', 'slow.direct.test']);
 });
 
 test('tab close removes page data after outstanding writes finish', async () => {
-  const { chrome: c, request } = await setup();
+  const { chrome: c, request } = await setup({ 'history:1': { cached: { 'earlier.test': { proxied: false, failed: false } } } });
   const r = request('request', 'proxied.test');
   const set = c.storage.session.set;
   let release;
   c.storage.session.set = async (values) => {
+    c.storage.session.set = set;
     await new Promise((resolve) => { release = resolve; });
     await set(values);
   };
@@ -76,6 +107,8 @@ test('tab close removes page data after outstanding writes finish', async () => 
   release();
   await flush();
   assert.equal(c.storage.session.data['page:1'], undefined);
+  assert.equal(c.storage.session.data['tracking:1'], undefined);
+  assert.equal(c.storage.session.data['history:1'], undefined);
 });
 
 test('a later proxy error cannot be erased by an earlier success waiting on storage', async () => {
@@ -118,18 +151,63 @@ test('proxy control failure does not prevent WebRTC policy or mode badge updates
 });
 
 
-test('redirect hops remain together and resumed workers can record existing-page requests', async () => {
-  const { chrome: c, request, hosts } = await setup();
-  c.storage.session.data['page:1'] = { 'existing.direct.test': { proxied: false, failed: false } };
-  c.webRequest.onCompleted.fire(request('resumed', 'asset.direct.test', 'image'));
+test('a worker restart preserves the redirect chain and the owner of a late resource', async () => {
+  const before = await setup();
+  before.commit('http://existing.direct.test/', 'previous');
+  const asset = before.request('asset', 'asset.direct.test', 'image');
+  before.chrome.webRequest.onBeforeRequest.fire(asset);
+  const first = before.request('redirect', 'first.direct.test');
+  before.chrome.webRequest.onBeforeRequest.fire(first);
+  before.chrome.webRequest.onBeforeRedirect.fire(first);
   await flush();
-  assert.deepEqual(Object.keys(hosts()).sort(), ['asset.direct.test', 'existing.direct.test']);
-  const first = request('redirect', 'first.direct.test');
-  c.webRequest.onBeforeRequest.fire(first);
-  c.webRequest.onBeforeRedirect.fire(first);
+  const { chrome: c, hosts, commit } = await setup(before.chrome.storage.session.data);
   const landing = { ...first, url: 'http://landing.direct.test/' };
   c.webRequest.onBeforeRequest.fire(landing);
+  commit(landing.url, 'new');
   c.webRequest.onCompleted.fire(landing);
+  c.webRequest.onErrorOccurred.fire({ ...asset, error: 'net::ERR_CONNECTION_RESET' });
   await flush();
   assert.deepEqual(Object.keys(hosts()).sort(), ['first.direct.test', 'landing.direct.test']);
+  assert.deepEqual(c.storage.session.data['tracking:1'].requests, {});
+});
+
+test('confirmation only accepts the current top-level document', async () => {
+  const { chrome: c, commit } = await setup();
+  c.storage.local.data.mode = 'direct';
+  const url = c.runtime.getURL('confirm.html') + '#https://proxied.test/';
+  commit(url, 'current');
+  const granted = [];
+  c.declarativeNetRequest.updateSessionRules = async ({ addRules }) => granted.push(...addRules);
+  async function authorize(frameId, documentId) {
+    return new Promise((resolve) => {
+      const handled = c.runtime.onMessage.fire({ type: 'confirm-direct', action: 'direct' },
+        { tab: { id: 1 }, url, frameId, documentId }, resolve);
+      if (!handled) resolve({ ok: false });
+    });
+  }
+  assert.equal((await authorize(1, 'child')).ok, false);
+  assert.equal((await authorize(0, 'replaced')).ok, false);
+  assert.deepEqual(granted, []);
+  assert.equal((await authorize(0, 'current')).ok, true);
+  assert.deepEqual(granted[0].condition.tabIds, [1]);
+});
+
+test('Auto approval preserves Direct protection unless the expected PAC is effective', async () => {
+  const { chrome: c, commit } = await setup();
+  c.storage.local.data.mode = 'direct';
+  const url = c.runtime.getURL('confirm.html') + '#https://proxied.test/';
+  commit(url, 'current');
+  let guard = true;
+  c.declarativeNetRequest.updateDynamicRules = async ({ addRules }) => { guard = addRules.length > 0; };
+  for (const [levelOfControl, value] of [
+    ['controlled_by_other_extensions', { mode: 'direct' }],
+    ['controlled_by_this_extension', { mode: 'pac_script', pacScript: { data: 'stale', mandatory: true } }],
+  ]) {
+    c.proxy.settings.get = async () => ({ levelOfControl, value });
+    const reply = await new Promise((resolve) => c.runtime.onMessage.fire({ type: 'confirm-direct', action: 'auto' },
+      { tab: { id: 1 }, url, frameId: 0, documentId: 'current' }, resolve));
+    assert.equal(reply.ok, false);
+    assert.equal(c.storage.local.data.mode, 'direct');
+    assert.equal(guard, true);
+  }
 });
