@@ -14,13 +14,12 @@ if (!text.includes('===BEGIN ICANN DOMAINS===') || !text.includes('===END PRIVAT
   throw new Error('unexpected list format');
 }
 
-// Rules are punycoded label by label so they match Chrome's ASCII hostnames; "*" and "!" are kept.
+// IDNA needs the complete hostname: a numeric label on its own is parsed as IPv4.
 function toAscii(rule) {
-  const prefix = rule.startsWith('!') ? '!' : '';
-  const labels = rule.slice(prefix.length).split('.');
-  const ascii = labels.map((label) => (label === '*' ? '*' : domainToASCII(label)));
-  if (ascii.some((label) => label === '')) throw new Error(`cannot convert rule: ${rule}`);
-  return prefix + ascii.join('.').toLowerCase();
+  const prefix = rule.match(/^(!|\*\.)/)?.[0] ?? '';
+  const ascii = domainToASCII(rule.slice(prefix.length));
+  if (!ascii) throw new Error(`cannot convert rule: ${rule}`);
+  return prefix + ascii.toLowerCase();
 }
 
 const rules = [

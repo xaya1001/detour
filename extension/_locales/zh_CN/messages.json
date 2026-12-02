@@ -179,7 +179,19 @@
   "confirmBack": {
     "message": "返回上一页"
   },
+  "confirmResubmit": {
+    "message": "选择连接方式，然后回到原页面重新提交表单。"
+  },
+  "confirmAllowAuto": {
+    "message": "切到自动代理"
+  },
+  "confirmAllowDirect": {
+    "message": "允许直连"
+  },
+  "confirmProxyUnavailable": {
+    "message": "自动代理未生效。请检查 Chrome 的代理设置后重试。"
+  },
   "confirmUnavailable": {
-    "message": "无法打开此地址，请重新访问。"
+    "message": "无法确认访问。请检查直连模式和代理列表后重试。"
   }
 }

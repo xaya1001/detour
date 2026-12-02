@@ -22,11 +22,18 @@ Users run a proxy program on their machine or LAN (GOST, Clash, v2rayN, …) tha
 
 - Three modes, Auto, Global and Direct, switched in the popup; the current mode is recognizable in the popup and on the icon.
 - Direct-mode confirmation: only top-level HTTP(S) navigations to listed domains, their subdomains and listed IP addresses require confirmation; subresources and iframes load normally. The confirmation page offers Auto or direct access in the same tab, and back navigation when available. Direct allowances are scoped to the tab and the covering list entries, and last until the tab closes, the mode changes or the browser restarts.
+  Only the current top-level confirmation document can authorize access, including in windows where the user has enabled incognito access.
+  Auto must take control and apply the selected routing before the destination opens.
+  If this fails, the confirmation stays available for retry.
+  For a form POST, approval returns the user to the form to submit it again with its original method and body.
+  Detour does not read or store the body.
 - Badge priority: the proxy failure mark first; then, in Auto mode, the current tab's uncovered domain count; Global and Direct modes show no count.
 - Local addresses: Chrome’s implicit loopback and link-local bypass applies in every mode. Global mode also bypasses private IPv4 and IPv6 LAN addresses.
 - Proxy: one proxy server, type SOCKS5 or HTTP, host a domain name, IPv4 or IPv6 address, port 1–65535, set on the proxy list page; SOCKS5 `127.0.0.1:12345` when not set. Proxied hostnames are resolved by the proxy, with no local DNS lookup. The proxy failure message shows the current proxy address.
 - Popup: mode switch, whether the current site is proxied, add or remove the current site, domains on this page, open the proxy list page.
 - Domains on this page: grouped by registrable domain; every domain the current tab requested since it was last opened, with its state (Proxied, Direct, Failed), including domains passed through on redirects (such as login hops); failed ones first; domains not covered by the list can be added in one click. Failed means the request ended in a network error; pending requests are not shown as failed. Cleared when the page is reloaded or navigates to a new page; not kept after the tab closes or the browser restarts.
+  The list follows the committed document, including when the browser restores it from the back/forward cache.
+  A navigation without a new document leaves the current list in place, and suspending the extension worker preserves request ownership.
 - Proxy list page: opens in a new tab; alphabetical list with filtering, manual add and remove with undo; opening it again switches to the existing tab.
 - WebRTC: a "Block direct WebRTC" switch on the proxy list page, off by default; when on, WebRTC may use only proxied connections, for all sites, which may affect calls on directly connected sites; shows a notice when another extension controls the setting.
 - Import and export: the list exports as a text file with one domain per line; importing such a file merges it into the current list without removing anything and reports how many were added, already listed and invalid.
@@ -34,6 +41,7 @@ Users run a proxy program on their machine or LAN (GOST, Clash, v2rayN, …) tha
 - The list, mode and proxy are stored in the local Chrome profile and survive browser restarts.
 - UI language: English and Simplified Chinese, chosen from the browser language; anything other than Simplified Chinese shows English.
 - Distribution: open source on GitHub under the MIT license; pushing a version tag tests, packages and publishes a GitHub Release with `detour-<version>.zip`; English and Chinese READMEs explain installing it in Chrome with "Load unpacked". The bundled Public Suffix List keeps its MPL 2.0 notice.
+  The extension requires Chrome 116 or later.
 
 ## Out of scope
 

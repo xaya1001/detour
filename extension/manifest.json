@@ -1,15 +1,21 @@
 {
   "manifest_version": 3,
+  "minimum_chrome_version": "116",
   "name": "Detour",
   "version": "1.1.0",
   "description": "__MSG_extDescription__",
   "default_locale": "en",
+  "incognito": "split",
+  "content_security_policy": {
+    "extension_pages": "script-src 'self'; object-src 'self'; frame-ancestors 'none'"
+  },
   "homepage_url": "https://github.com/xaya1001/detour",
   "permissions": [
     "proxy",
     "privacy",
     "storage",
     "webRequest",
+    "webNavigation",
     "declarativeNetRequestWithHostAccess"
   ],
   "host_permissions": [

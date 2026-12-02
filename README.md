@@ -15,6 +15,7 @@ If you run a local proxy (GOST, Clash, v2rayN, sing-box, …) and only want "the
 
 - **Three modes**: Auto (listed domains and all their subdomains use the proxy), Global (everything except localhost and LAN addresses), Direct.
 - **Direct-mode confirmation**: opening a listed site asks whether to switch to Auto or allow direct access for that list entry in this tab, until you close the tab, switch modes or restart Chrome.
+  For a POST form, choose the route and submit the form again from the original page.
 - **SOCKS5 or HTTP proxy**, set on the options page. Default: SOCKS5 `127.0.0.1:12345`. Proxied hostnames are resolved by the proxy, not locally.
 - **One-click add**: the popup shows whether the current site is proxied and adds or removes its registrable domain (`mail.google.com` → `google.com`, `www.google.com.hk` → `google.com.hk`, using the Public Suffix List).
 - **Domains on this page**: every domain the page requested, marked Proxied, Direct or Failed, each with an Add button. Useful for catching the CDN or API domain that keeps a site from loading.
@@ -27,6 +28,8 @@ If you run a local proxy (GOST, Clash, v2rayN, sing-box, …) and only want "the
 Chrome handles routing through its own proxy settings (a PAC script or fixed servers) and shows the confirmation page for listed top-level destinations in Direct mode. Everything stays in your browser: no accounts, no sync, no network calls of its own.
 
 ## Install
+
+Requires Chrome 116 or later.
 
 1. Download `detour-<version>.zip` from [Releases](https://github.com/xaya1001/detour/releases).
 2. Unzip it into a folder you will keep. Chrome loads the extension from that folder, so deleting it removes the extension.

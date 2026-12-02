@@ -179,7 +179,19 @@
   "confirmBack": {
     "message": "Go back"
   },
+  "confirmResubmit": {
+    "message": "Choose a route, then submit the form again from the original page."
+  },
+  "confirmAllowAuto": {
+    "message": "Switch to Auto"
+  },
+  "confirmAllowDirect": {
+    "message": "Allow direct access"
+  },
+  "confirmProxyUnavailable": {
+    "message": "Auto routing could not take effect. Check Chrome’s proxy settings and try again."
+  },
   "confirmUnavailable": {
-    "message": "Could not open this address. Try opening it again."
+    "message": "Could not confirm access. Check Direct mode and the proxy list, then try again."
   }
 }

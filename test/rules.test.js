@@ -30,7 +30,9 @@ test('Direct confirmation redirects only listed main-frame requests and preserve
   assert.deepEqual(buildDirectConfirmRules({ mode: 'auto', domains }, confirmUrl), []);
   assert.deepEqual(buildDirectConfirmRules({ mode: 'global', domains }, confirmUrl), []);
   assert.deepEqual(buildDirectConfirmRules({ mode: 'direct', domains: [] }, confirmUrl), []);
-  const [rule] = buildDirectConfirmRules({ mode: 'direct', domains }, confirmUrl);
+  const [rule, resubmit] = buildDirectConfirmRules({ mode: 'direct', domains }, confirmUrl);
+  assert.deepEqual(rule.condition.requestMethods, ['get']);
+  assert.deepEqual(resubmit.condition.excludedRequestMethods, ['get']);
   assert.deepEqual(rule.condition.requestDomains, domains);
   assert.deepEqual(rule.condition.resourceTypes, ['main_frame']);
   assert.equal(rule.action.type, 'redirect');
@@ -39,6 +41,7 @@ test('Direct confirmation redirects only listed main-frame requests and preserve
     const match = pattern.exec(url);
     assert.equal(match[1], url);
     assert.equal(rule.action.redirect.regexSubstitution.replace('\\1', match[1]), `${confirmUrl}#${url}`);
+    assert.equal(resubmit.action.redirect.regexSubstitution.replace('\\1', match[1]), `${confirmUrl}?resubmit#${url}`);
   }
   assert.equal(pattern.test('ftp://example.com/'), false);
 });
@@ -65,6 +68,11 @@ test('normalizeDomain and mainDomain: registrable domain per public suffix list,
   assert.equal(mainDomain('a.b.example.co.uk'), 'example.co.uk');
   assert.equal(mainDomain('svc-123.us-central1.run.app'), 'svc-123.us-central1.run.app');
   assert.equal(mainDomain('user.github.io'), 'user.github.io');
+  for (const suffix of ['1.bg', '1.azurestaticapps.net']) {
+    const { domains } = addDomain([], mainDomain(`first.${suffix}`));
+    assert.deepEqual(domains, [`first.${suffix}`]);
+    assert.equal(matchesList(`second.${suffix}`, domains), false);
+  }
   assert.equal(mainDomain('www.ck'), 'www.ck');
   assert.equal(mainDomain('a.b.c.ck'), 'b.c.ck');
   assert.equal(mainDomain('com.hk'), 'com.hk');
@@ -183,8 +191,12 @@ test('page hosts: connection failures recognized, grouped by main domain with fa
   assert.equal(isConnectionFailure('net::ERR_CONNECTION_RESET'), true);
   assert.equal(isConnectionFailure('net::ERR_CONNECTION_TIMED_OUT'), true);
   assert.equal(isConnectionFailure('net::ERR_SOCKS_CONNECTION_FAILED'), true);
+  for (const error of ['CONTENT_LENGTH_MISMATCH', 'INTERNET_DISCONNECTED', 'NETWORK_CHANGED']) {
+    assert.equal(isConnectionFailure(`net::ERR_${error}`), true);
+  }
   assert.equal(isConnectionFailure('net::ERR_ABORTED'), false);
   assert.equal(isConnectionFailure('net::ERR_BLOCKED_BY_CLIENT'), false);
+  assert.equal(isConnectionFailure('net::ERR_BLOCKED_BY_ORB'), false);
 
   assert.deepEqual(
     summarizePageHosts({

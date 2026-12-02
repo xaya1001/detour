@@ -13,10 +13,40 @@ import { chromium } from 'playwright';
 const EXTENSION = path.resolve(import.meta.dirname, '../extension');
 const SOCKS_PORT = 12345;
 
-function startSite(hits) {
+function startSite(hits, submissions = [], held = new Map()) {
   const server = http.createServer((req, res) => {
     hits.push(`${req.headers.host}${req.url}`);
     const port = server.address().port;
+    if (req.url === '/form') {
+      res.setHeader('content-type', 'text/html');
+      return res.end(`<form method="post" action="http://listed.direct.test:${port}/submit"><input name="value" value="original"><button>Send</button></form>`);
+    }
+    if (req.url === '/submit') {
+      let body = '';
+      req.on('data', (chunk) => { body += chunk; });
+      req.on('end', () => {
+        submissions.push({ method: req.method, body });
+        res.writeHead(req.method === 'POST' ? 200 : 405);
+        res.end('received');
+      });
+      return;
+    }
+    if (req.url === '/history') {
+      res.setHeader('content-type', 'text/html');
+      return res.end(`<img src="http://asset.${req.headers.host}/img"><script>onpageshow = e => window.restored = e.persisted</script>`);
+    }
+    if (req.url === '/empty') { res.writeHead(204); return res.end(); }
+    if (req.url === '/partial') {
+      res.writeHead(200, { 'Content-Length': 10, Connection: 'close', 'Access-Control-Allow-Origin': '*' });
+      return res.end('short');
+    }
+    if (req.url === '/held-redirect' || req.url === '/held-resource') {
+      held.set(req.url, () => {
+        if (req.url === '/held-redirect') res.writeHead(302, { Location: `http://landing.direct.test:${port}/` });
+        res.end();
+      });
+      return;
+    }
     if (req.url === '/redirect') {
       res.writeHead(302, { Location: `http://landing.direct.test:${port}/` });
       return res.end();
@@ -99,7 +129,9 @@ async function waitFor(check, message) {
 
 test('extension runtime in Chromium', async (t) => {
   const hits = [];
-  const site = await startSite(hits);
+  const submissions = [];
+  const held = new Map();
+  const site = await startSite(hits, submissions, held);
   const port = site.address().port;
   const seen = [];
   let socks = await startSocks(port, seen);
@@ -120,6 +152,7 @@ test('extension runtime in Chromium', async (t) => {
   context = await chromium.launchPersistentContext(profile, {
     channel: 'chromium',
     headless: true,
+    ignoreDefaultArgs: ['--disable-back-forward-cache'],
     acceptDownloads: true,
     args: [
       `--disable-extensions-except=${EXTENSION}`,
@@ -200,7 +233,38 @@ test('extension runtime in Chromium', async (t) => {
     await page.goto('about:blank');
     await waitFor(async () => (await ev((id) => chrome.action.getBadgeText({ tabId: id }), tabId)) === 'A', 'stale count kept');
     const key = `page:${tabId}`;
-    assert.deepEqual((await ev((k) => chrome.storage.session.get(k), key))[key] ?? {}, {});
+    await waitFor(async () => !Object.keys((await ev((k) => chrome.storage.session.get(k), key))[key] ?? {}).length, 'non-web tab kept web hosts');
+  });
+
+  await t.test('history restores the original page domains and a 204 keeps them visible', async () => {
+    await visit('alpha.direct.test', '/history');
+    const tabId = await pageTabId();
+    const key = `page:${tabId}`;
+    const hosts = async () => Object.keys((await ev((k) => chrome.storage.session.get(k), key))[key] ?? {}).sort();
+    await waitFor(async () => (await hosts()).includes('asset.alpha.direct.test'), 'first document missing');
+    await visit('beta.direct.test', '/history');
+    await waitFor(async () => (await hosts()).includes('asset.beta.direct.test'), 'second document missing');
+    await page.evaluate(() => history.back());
+    await page.waitForFunction(() => window.restored === true);
+    await waitFor(async () => (await hosts()).includes('asset.alpha.direct.test'), 'cached document missing');
+    const empty = `http://empty.direct.test:${port}/empty`;
+    const response = page.waitForResponse(empty);
+    await page.evaluate((url) => location.assign(url), empty);
+    assert.equal((await response).status(), 204);
+    // A subsequent request lets the worker process the 204 before we inspect the list.
+    await page.evaluate(() => fetch(location.origin.replace('alpha.', 'after.') + '/partial').then((r) => r.text()).catch(() => {}));
+    await waitFor(async () => (await hosts()).includes('after.direct.test'), 'subsequent request missing');
+    assert.deepEqual(await hosts(), ['after.direct.test', 'alpha.direct.test', 'asset.alpha.direct.test']);
+  });
+
+  await t.test('a truncated response marks its domain failed and turns the badge red', async () => {
+    await visit('clean.direct.test');
+    const read = await page.evaluate(async (url) => {
+      try { await (await fetch(url)).text(); return true; } catch { return false; }
+    }, `http://content.direct.test:${port}/partial`);
+    assert.equal(read, false);
+    await waitFor(async () => (await pageHosts())['content.direct.test']?.failed, 'truncated response did not mark the host');
+    await waitFor(async () => (await tabBadge()).endsWith('217,48,37,255'), 'failure badge missing');
   });
 
   await t.test('global mode proxies everything except local addresses', async () => {
@@ -233,11 +297,18 @@ test('extension runtime in Chromium', async (t) => {
     const target = `http://sub.listed.direct.test:${port}${pathname}`;
     seen.length = 0;
     hits.length = 0;
-    await page.goto(target);
+    const confirmation = await page.goto(target);
     assert.equal(page.url(), `chrome-extension://${extensionId}/confirm.html#${target}`);
+    assert.match(await confirmation.headerValue('content-security-policy'), /frame-ancestors\s+'none'/);
     assert.equal(await page.textContent('#target-host'), 'sub.listed.direct.test');
     assert.equal(await page.textContent('#target-url'), target);
     assert.ok(!hits.some((hit) => hit.startsWith(`sub.listed.direct.test:${port}/`)), 'destination must not be requested before confirmation');
+    await setState({ mode: 'auto' });
+    await page.click('#open-direct');
+    await page.locator('#confirm-error:visible').waitFor();
+    assert.equal(await page.locator('#open-direct').isEnabled(), true);
+    assert.equal(await page.locator('#open-auto').isEnabled(), true);
+    await setState({ mode: 'direct' });
     await page.click('#open-direct');
     await page.waitForURL(target);
     await page.waitForLoadState();
@@ -250,7 +321,7 @@ test('extension runtime in Chromium', async (t) => {
     await visit('another.direct.test');
     assert.ok(page.url().startsWith(`chrome-extension://${extensionId}/confirm.html#`));
     await page.click('#go-back');
-    await page.waitForURL(`http://sibling.listed.direct.test:${port}/`);
+    await page.waitForURL(`http://sibling.listed.direct.test:${port}/`, { waitUntil: 'commit' });
 
     const other = await context.newPage();
     try {
@@ -284,6 +355,25 @@ test('extension runtime in Chromium', async (t) => {
     assert.ok(seen.includes('sub.listed.direct.test'));
     await visit('sibling.listed.direct.test');
     assert.ok(page.url().startsWith('http://sibling.listed.direct.test:'));
+    await setState({ domains: ['proxied.test'] });
+  });
+
+  await t.test('both confirmation actions return POST to its original form for submission', async () => {
+    for (const action of ['direct', 'auto']) {
+      await setState({ mode: 'auto' });
+      await setState({ mode: 'direct', domains: ['listed.direct.test'] });
+      await visit('origin.direct.test', '/form');
+      const initial = submissions.length;
+      await page.click('form button');
+      await page.locator('#resubmit:visible').waitFor();
+      assert.equal(submissions.length, initial);
+      await page.click(`#open-${action}`);
+      await page.waitForURL(`http://origin.direct.test:${port}/form`, { waitUntil: 'commit' });
+      assert.equal(submissions.length, initial);
+      await page.click('form button');
+      await page.waitForURL(`http://listed.direct.test:${port}/submit`);
+      assert.deepEqual(submissions.slice(initial), [{ method: 'POST', body: 'value=original' }]);
+    }
     await setState({ domains: ['proxied.test'] });
   });
 
@@ -383,6 +473,48 @@ test('extension runtime in Chromium', async (t) => {
     }
   });
 
+  await t.test('queued manager and popup edits retain the action the user clicked', async () => {
+    const manage = context.pages().find((p) => p.url().endsWith('manage.html'));
+    const original = (await ev(() => chrome.storage.local.get('domains'))).domains;
+    await setState({ domains: ['kept.test'] });
+    const popup = await context.newPage();
+    await popup.addInitScript(() => {
+      chrome.tabs.query = async () => [{ id: 999999, url: 'https://sample.test/' }];
+    });
+    try {
+      await popup.goto(`chrome-extension://${extensionId}/popup.html`);
+      const button = popup.locator('#toggle-current:enabled');
+      const lock = 'detour-domains';
+      for (const adding of [true, false]) {
+        await manage.evaluate((name) => {
+          void navigator.locks.request(name, () => new Promise((resolve) => { window.releaseList = resolve; }));
+        }, lock);
+        await manage.waitForFunction(() => typeof window.releaseList === 'function');
+        if (adding) {
+          await manage.fill('#add-input', 'sample.test');
+          await manage.press('#add-input', 'Enter');
+        } else {
+          const row = manage.locator('#domain-list li').filter({ hasText: 'sample.test' });
+          await row.hover();
+          await row.locator('button.remove').click();
+        }
+        await button.click();
+        await waitFor(() => manage.evaluate(async (name) => (await navigator.locks.query()).pending.filter((l) => l.name === name).length === 2, lock),
+          'both list edits did not reach the lock');
+        await manage.evaluate(async (name) => {
+          window.releaseList();
+          delete window.releaseList;
+          await navigator.locks.request(name, () => {});
+        }, lock);
+        const expected = adding ? ['kept.test', 'sample.test'] : ['kept.test'];
+        assert.deepEqual((await ev(() => chrome.storage.local.get('domains'))).domains, expected);
+      }
+    } finally {
+      await popup.close();
+      await setState({ domains: original });
+    }
+  });
+
   await t.test('two list pages preserve simultaneous additions', async () => {
     const first = context.pages().find((p) => p.url().endsWith('manage.html'));
     const second = await context.newPage();
@@ -433,7 +565,11 @@ test('extension runtime in Chromium', async (t) => {
     await visit('cdn.direct.test', '/?http');
     assert.deepEqual([...new Set(httpSeen)], ['www.proxied.test']);
     await setState({ mode: 'global' });
-    await visit('cdn.direct.test', '/?http-global');
+    await waitFor(() => ev(async (port) => {
+      const { value } = await chrome.proxy.settings.get({});
+      return value.mode === 'fixed_servers' && value.rules.singleProxy.port === port;
+    }, httpPort), 'global HTTP proxy did not take effect');
+    assert.equal((await visit('cdn.direct.test', '/?http-global'))?.status(), 200);
     assert.ok(httpSeen.includes('cdn.direct.test'));
     assert.deepEqual(seen, []);
 
@@ -464,4 +600,169 @@ test('extension runtime in Chromium', async (t) => {
     await setState({ blockWebRtc: false });
     assert.equal((await policy()).value, 'default');
   });
+
+  await t.test('stopping the worker during a redirect or a late resource preserves page ownership', async () => {
+    const manage = context.pages().find((p) => p.url().endsWith('manage.html'));
+    const cdp = await context.browser().newBrowserCDPSession();
+    const target = async () => (await cdp.send('Target.getTargets')).targetInfos.find((t) => t.type === 'service_worker' && t.url === worker.url());
+    const workerId = () => manage.evaluate(async () => (await chrome.runtime.getContexts({ contextTypes: ['BACKGROUND'] }))[0]?.contextId);
+    const stop = async () => {
+      const previous = await workerId();
+      assert.ok(previous);
+      const id = (await target()).targetId;
+      await cdp.send('Target.closeTarget', { targetId: id });
+      await waitFor(async () => (await target())?.targetId !== id, 'old worker still active');
+      return previous;
+    };
+    await page.bringToFront();
+    await visit('before.direct.test');
+    const tabId = await pageTabId();
+    const hosts = () => manage.evaluate(async (id) => {
+      const key = `page:${id}`;
+      return Object.keys((await chrome.storage.session.get(key))[key] ?? {}).sort();
+    }, tabId);
+    try {
+      const nav = visit('start.direct.test', '/held-redirect');
+      const finish = await waitFor(() => held.get('/held-redirect'), 'redirect did not start');
+      await waitFor(() => manage.evaluate(async (id) => {
+        const key = `tracking:${id}`;
+        return Object.values((await chrome.storage.session.get(key))[key].requests).some((r) => r.hosts?.['start.direct.test']);
+      }, tabId), 'first redirect hop did not reach session storage');
+      const before = await stop();
+      finish();
+      await nav;
+      await waitFor(async () => (await hosts()).includes('landing.direct.test'), 'redirect did not commit');
+      assert.deepEqual(await hosts(), ['landing.direct.test', 'start.direct.test']);
+      assert.notEqual(await waitFor(workerId, 'redirect did not start a worker'), before);
+
+      await page.evaluate((url) => { void fetch(url, { mode: 'no-cors', keepalive: true }).catch(() => {}); },
+        `http://old-resource.direct.test:${port}/held-resource`);
+      const release = await waitFor(() => held.get('/held-resource'), 'resource did not start');
+      await waitFor(async () => (await hosts()).includes('old-resource.direct.test'), 'pending resource missing');
+      await visit('new.direct.test');
+      await waitFor(async () => (await hosts()).includes('new.direct.test'), 'new document missing');
+      const previous = await stop();
+      release();
+      await waitFor(target, 'completion did not wake the worker');
+      await waitFor(() => manage.evaluate(async (id) => {
+        const key = `tracking:${id}`;
+        return Object.keys((await chrome.storage.session.get(key))[key].requests).length === 0;
+      }, tabId), 'late request still pending');
+      assert.notEqual(await waitFor(workerId, 'completion did not start a worker'), previous);
+      assert.deepEqual(await hosts(), ['new.direct.test']);
+    } finally {
+      await cdp.detach();
+    }
+  });
+});
+
+test('confirmation, control changes and tab allowances in regular and private windows', async (t) => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'detour-contexts-'));
+  const profile = path.join(directory, 'profile');
+  const fixture = path.join(directory, 'settings-controller');
+  fs.mkdirSync(fixture);
+  fs.writeFileSync(path.join(fixture, 'manifest.json'), JSON.stringify({ manifest_version: 3, name: 'Settings fixture',
+    version: '1', permissions: ['privacy', 'proxy'], background: { service_worker: 'controller.js' } }));
+  fs.writeFileSync(path.join(fixture, 'controller.js'), 'chrome.runtime.onInstalled.addListener(() => {});');
+  const hits = [];
+  const site = await startSite(hits);
+  let context;
+  t.after(async () => {
+    await context?.close();
+    site.closeAllConnections();
+    site.close();
+    fs.rmSync(directory, { recursive: true, force: true });
+  });
+  const launch = (extensions) => chromium.launchPersistentContext(profile, { channel: 'chromium', headless: true,
+    args: [`--load-extension=${extensions}`, `--disable-extensions-except=${extensions}`, '--lang=en-US'] });
+
+  // Use Chrome's own permission switch. Installing the controller on the second launch gives it precedence.
+  context = await launch(EXTENSION);
+  const first = context.serviceWorkers()[0] ?? await context.waitForEvent('serviceworker');
+  const origin = first.url().slice(0, first.url().lastIndexOf('/'));
+  const settings = context.pages()[0];
+  await settings.goto(`chrome://extensions/?id=${new URL(origin).host}`);
+  await settings.locator('#allow-incognito cr-toggle').click();
+  await waitFor(() => settings.locator('extensions-detail-view').evaluate((view) => view.data?.incognitoAccess?.isActive),
+    'private access switch did not take effect');
+  await context.close();
+  context = await launch([EXTENSION, fixture].join(','));
+  const controller = await waitFor(() => context.serviceWorkers().find((w) => w.url().endsWith('/controller.js')), 'missing settings controller');
+  const manage = await context.newPage();
+  await manage.goto(origin + '/manage.html');
+  assert.equal(await manage.evaluate(() => chrome.extension.isAllowedIncognitoAccess()), true);
+  await manage.evaluate(() => chrome.storage.local.set({ mode: 'direct', domains: ['127.0.0.1'] }));
+  const directReady = () => manage.evaluate(async () => (await chrome.declarativeNetRequest.getDynamicRules()).length === 2 &&
+    (await chrome.proxy.settings.get({})).value.mode === 'direct');
+  await waitFor(directReady, 'initial Direct settings not active');
+
+  const notice = manage.locator('#webrtc-control');
+  assert.equal(await notice.isVisible(), false);
+  await controller.evaluate(() => chrome.privacy.network.webRTCIPHandlingPolicy.set({ value: 'default_public_interface_only' }));
+  await notice.waitFor({ state: 'visible' });
+  await controller.evaluate(() => chrome.privacy.network.webRTCIPHandlingPolicy.clear({}));
+  await notice.waitFor({ state: 'hidden' });
+
+  const base = `http://127.0.0.1:${site.address().port}`;
+  const regular = await context.newPage();
+  const guarded = base + '/regular';
+  await regular.goto(guarded);
+  await controller.evaluate(() => chrome.proxy.settings.set({ value: { mode: 'direct' } }));
+  await regular.click('#open-auto');
+  await regular.locator('#confirm-error:visible').waitFor();
+  assert.equal(await regular.locator('#open-auto').isEnabled(), true);
+  assert.equal(await manage.evaluate(async () => (await chrome.storage.local.get('mode')).mode), 'direct');
+  assert.equal(hits.some((hit) => hit.endsWith('/regular')), false);
+  await controller.evaluate(() => chrome.proxy.settings.clear({}));
+  await regular.click('#open-auto');
+  await regular.waitForURL(guarded);
+
+  await manage.evaluate(() => chrome.storage.local.set({ mode: 'direct' }));
+  await waitFor(directReady, 'Direct settings not restored');
+  const directUrl = base + '/regular-direct';
+  await regular.goto(directUrl);
+  assert.equal(regular.url(), origin + '/confirm.html#' + directUrl);
+  await regular.click('#open-direct');
+  await regular.waitForURL(directUrl);
+  const [privateTab] = await Promise.all([
+    context.waitForEvent('page'),
+    manage.evaluate(() => chrome.windows.create({ incognito: true, url: 'about:blank' })),
+  ]);
+  const privateUrl = base + '/private';
+  await privateTab.goto(privateUrl);
+  assert.equal(privateTab.url(), origin + '/confirm.html#' + privateUrl);
+  await privateTab.locator('#open-direct:enabled').waitFor();
+  assert.equal(await privateTab.evaluate(() => chrome.extension.inIncognitoContext), true);
+  const privateId = await privateTab.evaluate(async () => (await chrome.tabs.getCurrent()).id);
+  const [privateManage] = await Promise.all([
+    context.waitForEvent('page'),
+    privateTab.evaluate(async () => chrome.tabs.create({ windowId: (await chrome.tabs.getCurrent()).windowId,
+      url: chrome.runtime.getURL('manage.html'), active: false })),
+  ]);
+  await privateTab.click('#open-direct');
+  await privateTab.waitForURL(privateUrl);
+  await privateTab.reload();
+  assert.equal(privateTab.url(), privateUrl);
+  await privateTab.goto(base.replace('127.0.0.1', 'localhost') + '/private-only');
+  const regularId = await manage.evaluate(async (url) => (await chrome.tabs.query({})).find((tab) => tab.url === url).id, directUrl);
+  await waitFor(() => privateManage.evaluate(async (id) => {
+    const key = 'page:' + id;
+    return (await chrome.storage.session.get(key))[key]?.localhost;
+  }, privateId), 'private document hosts missing');
+  assert.equal(await privateManage.evaluate(async (id) => (await chrome.declarativeNetRequest.getSessionRules())
+    .some((rule) => rule.condition.tabIds.includes(id)), privateId), true);
+  const regularHosts = await manage.evaluate(async (id) => (await chrome.storage.session.get('page:' + id))['page:' + id], regularId);
+  assert.deepEqual(Object.keys(regularHosts), ['127.0.0.1']);
+  await privateTab.close();
+  await waitFor(() => privateManage.evaluate(async (id) => !(await chrome.declarativeNetRequest.getSessionRules())
+    .some((rule) => rule.condition.tabIds.includes(id)), privateId), 'closed private tab allowance still active');
+  assert.deepEqual(await privateManage.evaluate((id) =>
+    chrome.storage.session.get(['page:', 'tracking:', 'history:'].map((prefix) => prefix + id)), privateId), {});
+  await regular.reload();
+  assert.equal(regular.url(), directUrl);
+  await privateManage.goto(privateUrl);
+  await privateManage.click('#open-auto');
+  await privateManage.waitForURL(privateUrl);
+  await waitFor(() => manage.evaluate(async () => (await chrome.storage.local.get('mode')).mode === 'auto' &&
+    (await chrome.declarativeNetRequest.getSessionRules()).length === 0), 'private Auto change did not clear allowances');
 });

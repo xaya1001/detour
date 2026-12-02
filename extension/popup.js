@@ -37,7 +37,7 @@ async function loadPage() {
 }
 
 async function checkControl() {
-  const { levelOfControl } = await chrome.proxy.settings.get({});
+  const { levelOfControl } = await chrome.proxy.settings.get({ incognito: chrome.extension.inIncognitoContext });
   el.controlBanner.hidden = levelOfControl !== 'controlled_by_other_extensions';
 }
 
@@ -61,6 +61,12 @@ function renderCurrent() {
   el.toggleCurrent.disabled = domain === null;
   el.toggleCurrent.textContent = t(listed ? 'removeFromList' : 'addToList');
   el.toggleCurrent.classList.toggle('secondary', listed);
+  const host = currentHost;
+  el.toggleCurrent.onclick = () => saveDomains((domains) => {
+    const covering = coveringEntries(domains, host);
+    if (listed) return { domains: domains.filter((entry) => !covering.includes(entry)) };
+    return covering.length ? { domains } : addDomain(domains, domain);
+  });
 }
 
 function renderPage() {
@@ -117,17 +123,6 @@ for (const input of el.modeInputs) {
     await chrome.storage.local.set({ mode: input.value });
   });
 }
-
-el.toggleCurrent.addEventListener('click', () => {
-  const domain = mainDomain(currentHost);
-  if (domain === null) return;
-  saveDomains((domains) => {
-    const covering = coveringEntries(domains, currentHost);
-    return covering.length > 0
-      ? { domains: domains.filter((d) => !covering.includes(d)) }
-      : addDomain(domains, domain);
-  });
-});
 
 el.openManage.addEventListener('click', async () => {
   await chrome.runtime.openOptionsPage();

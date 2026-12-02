@@ -1,4 +1,5 @@
 import { t } from './lib/i18n.js';
+import { commitPage, pageKey, recordPageRequest, removeTab } from './lib/page-store.js';
 import { STATE_KEYS, badgeFor, buildDirectAllowRule, buildDirectConfirmRules, buildProxyConfig, coveringEntries, isConnectionFailure, isProxiedHost, sanitizeState } from './lib/rules.js';
 
 async function readState() {
@@ -17,12 +18,15 @@ function enqueue(task) {
 
 async function applyProxy(state) {
   const value = buildProxyConfig(state);
-  await chrome.proxy.settings.set({ value, scope: 'regular' });
+  await chrome.proxy.settings.set({ value, scope: settingScope });
+  return value;
 }
+
+const settingScope = chrome.extension.inIncognitoContext ? 'incognito_session_only' : 'regular';
 
 async function applyDirectConfirm(state, clearAllowances) {
   await chrome.declarativeNetRequest.updateDynamicRules({
-    removeRuleIds: [1],
+    removeRuleIds: [1, 2],
     addRules: buildDirectConfirmRules(state, chrome.runtime.getURL('confirm.html')),
   });
   if (clearAllowances) {
@@ -35,12 +39,8 @@ async function applyDirectConfirm(state, clearAllowances) {
 // or fails). Off: clear our setting so Chrome's default applies.
 async function applyWebRtc(state) {
   const setting = chrome.privacy.network.webRTCIPHandlingPolicy;
-  if (state.blockWebRtc) await setting.set({ value: 'disable_non_proxied_udp' });
-  else await setting.clear({});
-}
-
-function pageKey(tabId) {
-  return `page:${tabId}`;
+  if (state.blockWebRtc) await setting.set({ value: 'disable_non_proxied_udp', scope: settingScope });
+  else await setting.clear({ scope: settingScope });
 }
 
 async function setBadge(badge, tabId) {
@@ -61,7 +61,8 @@ async function setTabBadge(state, tabId, hosts) {
 // Browser-wide badge plus an explicit badge for every open tab.
 async function updateBadge(state) {
   await setBadge(badgeFor(state, null, t));
-  const [tabs, pages] = await Promise.all([chrome.tabs.query({}), chrome.storage.session.get(null)]);
+  const tabs = await chrome.tabs.query({});
+  const pages = await chrome.storage.session.get(tabs.map((tab) => pageKey(tab.id)));
   for (const tab of tabs) await setTabBadge(state, tab.id, pages[pageKey(tab.id)] ?? {});
 }
 
@@ -117,6 +118,12 @@ chrome.runtime.onStartup.addListener(() => {
 });
 
 chrome.storage.onChanged.addListener((changes, area) => {
+  if (area === 'session') {
+    for (const key of Object.keys(changes)) {
+      if (key.startsWith('page:') && changes[key].newValue) refreshTabBadge(Number(key.slice(5)));
+    }
+    return;
+  }
   if (area !== 'local') return;
   if (['mode', 'domains', 'proxy', 'blockWebRtc'].some((key) => key in changes)) {
     sync('mode' in changes);
@@ -125,31 +132,50 @@ chrome.storage.onChanged.addListener((changes, area) => {
   }
 });
 
-// The destination comes from our confirmation document, never from a message-supplied URL.
+// Chrome may accept a settings write while a higher-priority controller stays effective.
+async function confirmAuto(state) {
+  const next = { ...state, mode: 'auto' };
+  try {
+    const expected = await applyProxy(next);
+    const { levelOfControl, value } = await chrome.proxy.settings.get({ incognito: chrome.extension.inIncognitoContext });
+    if (levelOfControl !== 'controlled_by_this_extension' || value.mode !== expected.mode ||
+        value.pacScript?.data !== expected.pacScript.data || value.pacScript.mandatory !== true) {
+      await applyProxy(state);
+      return { ok: false, error: 'confirmProxyUnavailable' };
+    }
+    await applyDirectConfirm(next, true);
+    await chrome.storage.local.set({ mode: 'auto' });
+    return { ok: true };
+  } catch (error) {
+    // Restore both settings from the saved mode if the transition was interrupted.
+    const saved = await readState();
+    await Promise.all([applyDirectConfirm(saved, false), applyProxy(saved)]);
+    throw error;
+  }
+}
+
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (message?.type !== 'confirm-direct' || !['auto', 'direct'].includes(message.action)) return;
-  const prefix = chrome.runtime.getURL('confirm.html') + '#';
-  if (!sender.tab || !sender.url?.startsWith(prefix)) return;
+  if (!sender.tab || sender.frameId !== 0 || !sender.documentId ||
+      sender.url?.split(/[?#]/, 1)[0] !== chrome.runtime.getURL('confirm.html')) return;
   enqueue(async () => {
-    const target = new URL(sender.url.slice(prefix.length));
+    const target = new URL(new URL(sender.url).hash.slice(1));
     const state = await readState();
     const entries = coveringEntries(state.domains, target.hostname);
-    if (!['http:', 'https:'].includes(target.protocol) || state.mode !== 'direct' || entries.length === 0) {
-      return { ok: false };
-    }
-    if (message.action === 'auto') {
-      state.mode = 'auto';
-      await chrome.storage.local.set({ mode: 'auto' });
-      // Wait for both routing and the guard before opening the destination.
-      await Promise.all([applyProxy(state), applyDirectConfirm(state, true)]);
-    } else {
-      const rules = await chrome.declarativeNetRequest.getSessionRules();
-      const previous = rules.find((rule) => rule.condition.tabIds.includes(sender.tab.id));
-      const domains = [...new Set([...(previous?.condition.requestDomains ?? []), ...entries])];
-      const rule = buildDirectAllowRule(sender.tab.id, domains);
-      await chrome.declarativeNetRequest.updateSessionRules({ removeRuleIds: [rule.id], addRules: [rule] });
-    }
-    await chrome.tabs.update(sender.tab.id, { url: target.href });
+    if (!['http:', 'https:'].includes(target.protocol) || state.mode !== 'direct' || !entries.length) return { ok: false };
+    const tabId = sender.tab.id;
+    const rules = message.action === 'direct' ? await chrome.declarativeNetRequest.getSessionRules() : [];
+    // webNavigation does not expose extension documents. Match the live tab and its extension context.
+    const [tab, contexts] = await Promise.all([
+      chrome.tabs.get(tabId),
+      chrome.runtime.getContexts({ contextTypes: ['TAB'], tabIds: [tabId], frameIds: [0], documentUrls: [sender.url] }),
+    ]);
+    if (tab.url !== sender.url || contexts.length !== 1 || contexts[0].documentId !== sender.documentId) return { ok: false };
+    if (message.action === 'auto') return confirmAuto(state);
+    const previous = rules.find((rule) => rule.condition.tabIds.includes(tabId));
+    const domains = [...new Set([...(previous?.condition.requestDomains ?? []), ...entries])];
+    const rule = buildDirectAllowRule(tabId, domains);
+    await chrome.declarativeNetRequest.updateSessionRules({ removeRuleIds: [rule.id], addRules: [rule] });
     return { ok: true };
   }).then(sendResponse, () => sendResponse({ ok: false }));
   return true;
@@ -161,103 +187,44 @@ chrome.proxy.onProxyError.addListener(() => {
 
 const PROXY_ERROR_RE = /^net::ERR_(PROXY_|SOCKS_|TUNNEL_CONNECTION_FAILED)/;
 
-// Request contexts retain the page generation they started on. Late completions from
-// a previous document cannot repopulate the new page or a closed tab.
-const pages = new Map();
-const requests = new Map();
+chrome.webNavigation.onCommitted.addListener((details) => {
+  if (details.frameId !== 0 || details.documentLifecycle !== 'active') return;
+  enqueue(() => commitPage(/^https?:/.test(details.url) ? details : { tabId: details.tabId }));
+});
 
-function pageFor(tabId) {
-  if (!pages.has(tabId)) pages.set(tabId, { generation: 0, mainRequest: null, active: true });
-  return pages.get(tabId);
-}
-
-function contextFor(details) {
-  const known = requests.get(details.requestId);
-  if (known) return known;
-  if (details.tabId < 0) return null;
-  const page = pageFor(details.tabId);
-  return { page, generation: page.generation };
-}
-
-function isCurrent(context) {
-  return context?.page.active && context.generation === context.page.generation;
-}
-
-async function recordPageHost(details, context, proxied, failed) {
-  if (details.tabId < 0 || !isCurrent(context)) return;
-  const host = hostOf(details.url);
-  if (host === null) return;
-  const key = pageKey(details.tabId);
-  const hosts = (await chrome.storage.session.get(key))[key] ?? {};
-  if (!isCurrent(context)) return;
-  const entry = hosts[host];
-  const merged = { proxied: Boolean(entry?.proxied || proxied), failed: Boolean(entry?.failed || failed) };
-  if (entry?.proxied === merged.proxied && entry?.failed === merged.failed) return;
-  hosts[host] = merged;
-  await chrome.storage.session.set({ [key]: hosts });
-  refreshTabBadge(details.tabId);
-}
-
-chrome.webRequest.onBeforeRequest.addListener(
-  (details) => {
-    if (details.tabId < 0) return;
-    const page = pageFor(details.tabId);
-    // Redirect hops reuse the main-frame request ID.
-    if (details.type === 'main_frame' && page.mainRequest !== details.requestId) {
-      page.mainRequest = details.requestId;
-      page.generation++;
-      enqueue(() => chrome.storage.session.remove(pageKey(details.tabId)));
-    }
-    const context = { page, generation: page.generation };
-    requests.set(details.requestId, context);
-    enqueue(async () => {
-      const state = await readState();
-      context.proxied = isProxiedHost(state.mode, state.domains, hostOf(details.url));
-      await recordPageHost(details, context, context.proxied, false);
-    });
-  },
-  { urls: ['<all_urls>'] },
-);
-
-// Chrome drops a tab's badge on document loads. Non-web documents have no hosts.
+// Chrome resets the tab badge on document loads, including history restores.
 chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
-  if (changeInfo.status === undefined) return;
-  if (changeInfo.status === 'loading' && !/^https?:/.test(tab.url ?? '')) {
-    const page = pageFor(tabId);
-    page.generation++;
-    page.mainRequest = null;
-    enqueue(() => chrome.storage.session.remove(pageKey(tabId)));
-  }
-  refreshTabBadge(tabId);
+  // Chrome also reports completed extension and internal tabs whose URL it can withhold.
+  if (changeInfo.status === 'complete' && !/^https?:/.test(tab.url ?? '')) enqueue(() => commitPage({ tabId }));
+  if (changeInfo.status !== undefined) refreshTabBadge(tabId);
 });
 
 chrome.tabs.onRemoved.addListener((tabId) => {
-  const page = pages.get(tabId);
-  if (page) page.active = false;
-  pages.delete(tabId);
   pendingTabBadges.delete(tabId);
-  // Run removal after any write already in progress.
   enqueue(async () => {
-    await chrome.storage.session.remove(pageKey(tabId));
+    await removeTab(tabId);
     await chrome.declarativeNetRequest.updateSessionRules({ removeRuleIds: [tabId + 1] });
   });
 });
 
 function recordRequest(details, outcome) {
-  const context = contextFor(details);
-  if (outcome !== 'redirect') requests.delete(details.requestId);
   enqueue(async () => {
-    const state = await readState();
     const host = hostOf(details.url);
-    if (host === null) return;
-    const proxied = context?.proxied ?? isProxiedHost(state.mode, state.domains, host);
-    await recordPageHost(details, context, proxied, outcome === 'error' && isConnectionFailure(details.error));
+    if (!host) return;
+    const state = await readState();
+    let proxied = isProxiedHost(state.mode, state.domains, host);
+    if (details.tabId >= 0) {
+      const failed = outcome === 'error' && isConnectionFailure(details.error);
+      proxied = await recordPageRequest(details, outcome, proxied, failed);
+    }
     if (outcome === 'error' && proxied && PROXY_ERROR_RE.test(details.error)) await recordProxyError();
-    // Error writes and successes share the same queue, preserving event order.
     if (outcome === 'complete' && proxied && !details.fromCache && state.lastProxyError !== null) await clearProxyError();
   });
 }
 
-chrome.webRequest.onBeforeRedirect.addListener((details) => recordRequest(details, 'redirect'), { urls: ['<all_urls>'] });
-chrome.webRequest.onErrorOccurred.addListener((details) => recordRequest(details, 'error'), { urls: ['<all_urls>'] });
-chrome.webRequest.onCompleted.addListener((details) => recordRequest(details, 'complete'), { urls: ['<all_urls>'] });
+// Packaged extension pages have no web-document commit to claim a pending request.
+const webUrls = { urls: ['http://*/*', 'https://*/*', 'ws://*/*', 'wss://*/*'] };
+chrome.webRequest.onBeforeRequest.addListener((details) => recordRequest(details, 'start'), webUrls);
+chrome.webRequest.onBeforeRedirect.addListener((details) => recordRequest(details, 'redirect'), webUrls);
+chrome.webRequest.onErrorOccurred.addListener((details) => recordRequest(details, 'error'), webUrls);
+chrome.webRequest.onCompleted.addListener((details) => recordRequest(details, 'complete'), webUrls);
