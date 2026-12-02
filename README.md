@@ -31,7 +31,7 @@ Chrome handles routing through its own proxy settings (a PAC script or fixed ser
 
 Requires Chrome 116 or later.
 
-1. Download `detour-<version>.zip` from [Releases](https://github.com/xaya1001/detour/releases).
+1. Download `detour-<version>-<short-sha>.zip` from the [latest Release](https://github.com/xaya1001/detour/releases/latest).
 2. Unzip it into a folder you will keep. Chrome loads the extension from that folder, so deleting it removes the extension.
 3. Open `chrome://extensions`, turn on **Developer mode**, click **Load unpacked** and choose the folder (the one containing `manifest.json`).
 4. Pin Detour to the toolbar. Open **Manage proxy list → Settings** to set your proxy if it is not SOCKS5 `127.0.0.1:12345`.
@@ -66,7 +66,8 @@ npm run package     # dist/detour-<version>.zip
 npm run update-psl  # refresh the bundled Public Suffix List
 ```
 
-Releases are built by GitHub Actions when a `v<version>` tag matching `extension/manifest.json` is pushed.
+GitHub Actions publishes a Release after CI passes for a push to `main` that changes files outside Markdown and `docs/`.
+Maintainers can also run the Release workflow manually on `main`.
 
 ## License
 

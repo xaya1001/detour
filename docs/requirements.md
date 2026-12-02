@@ -40,7 +40,12 @@ Users run a proxy program on their machine or LAN (GOST, Clash, v2rayN, …) tha
 - Domain list: registrable domains come from the bundled Public Suffix List, i.e. the public suffix plus one label (`mail.google.com` → `google.com`, `www.google.com.hk` → `google.com.hk`, `svc-1.us-central1.run.app` → itself); IP addresses are added as they are; an entry matches itself and all its subdomains; duplicates are not added.
 - The list, mode and proxy are stored in the local Chrome profile and survive browser restarts.
 - UI language: English and Simplified Chinese, chosen from the browser language; anything other than Simplified Chinese shows English.
-- Distribution: open source on GitHub under the MIT license; pushing a version tag tests, packages and publishes a GitHub Release with `detour-<version>.zip`; English and Chinese READMEs explain installing it in Chrome with "Load unpacked". The bundled Public Suffix List keeps its MPL 2.0 notice.
+- Detour is distributed on GitHub under the MIT license.
+  A push to `main` with changes outside Markdown and `docs/` automatically publishes `detour-<version>-<short-sha>.zip` after CI passes for that commit.
+  Maintainers can also run the Release workflow manually on `main`.
+  After publishing a new release, the workflow removes older releases and their corresponding tags.
+  The English and Chinese READMEs explain how to install the zip with "Load unpacked".
+  The bundled Public Suffix List keeps its MPL 2.0 notice.
   The extension requires Chrome 116 or later.
 
 ## Out of scope
@@ -74,5 +79,5 @@ Users run a proxy program on their machine or LAN (GOST, Clash, v2rayN, …) tha
 - An exported file imported into a fresh install restores the same list; importing keeps existing domains and skips and counts invalid lines.
 - After changing the proxy to HTTP `127.0.0.1:8080` on the proxy list page, listed domains in Auto mode and all public addresses in Global mode go through that HTTP proxy; port `0` or an empty host is not saved and the reason is shown; a fresh install uses SOCKS5 `127.0.0.1:12345`.
 - With an English browser the popup and the proxy list page are entirely in English; with a Simplified Chinese browser, entirely in Chinese.
-- After a version tag is pushed, the GitHub Release has that version's zip, which installs with "Load unpacked" after unzipping.
+- After a successful release run, GitHub has one Release tagged `build-<short-sha>` with the zip for that commit, which installs with "Load unpacked" after unzipping.
 - Switching modes, changing the proxy and editing the list take effect without restarting the browser; mode, proxy and list survive a restart.

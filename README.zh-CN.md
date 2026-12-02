@@ -31,7 +31,7 @@
 
 需要 Chrome 116 或更新版本。
 
-1. 从 [Releases](https://github.com/xaya1001/detour/releases) 下载 `detour-<版本>.zip`。
+1. 从[最新 Release](https://github.com/xaya1001/detour/releases/latest) 下载 `detour-<版本>-<短 SHA>.zip`。
 2. 解压到一个长期保留的目录。Chrome 从该目录加载扩展，删除目录扩展就会失效。
 3. 打开 `chrome://extensions`，开启右上角**开发者模式**，点击**加载已解压的扩展程序**，选择解压后的目录（含 `manifest.json`）。
 4. 把 Detour 固定到工具栏。如果你的代理不是 SOCKS5 `127.0.0.1:12345`，在**管理代理列表 → 设置**中修改。
@@ -66,7 +66,8 @@ npm run package     # 生成 dist/detour-<版本>.zip
 npm run update-psl  # 更新内置的公共后缀列表
 ```
 
-推送与 `extension/manifest.json` 版本一致的 `v<版本>` tag 后，GitHub Actions 自动构建并发布 Release。
+推送到 `main` 的提交只要改动了 Markdown 和 `docs/` 之外的文件，且该提交通过 CI，GitHub Actions 就会自动发布 Release。
+维护者也可以在 `main` 上手动运行 Release workflow。
 
 ## 许可证
 
