@@ -8,7 +8,9 @@ import http from 'node:http';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 import { chromium } from 'playwright';
+import { buildDirectConfirmRules, buildProxyConfig, sanitizeState } from '../extension/lib/rules.js';
 
 const EXTENSION = path.resolve(import.meta.dirname, '../extension');
 const SOCKS_PORT = 12345;
@@ -165,9 +167,27 @@ test('extension runtime in Chromium', async (t) => {
   const worker = context.serviceWorkers()[0] ?? (await context.waitForEvent('serviceworker'));
   const extensionId = new URL(worker.url()).host;
   const ev = (fn, arg) => worker.evaluate(fn, arg);
-  const setState = async (state) => {
-    await ev((s) => chrome.storage.local.set(s), state);
-    await pause(300);
+  const setState = async (updates) => {
+    const previous = await ev(() => chrome.storage.local.get());
+    const next = sanitizeState({ ...previous, ...updates });
+    const modeChanged = 'mode' in updates && previous.mode !== updates.mode;
+    const expectedProxy = buildProxyConfig(next);
+    const expectedGuards = buildDirectConfirmRules(next, `chrome-extension://${extensionId}/confirm.html`);
+    const expectedWebRtc = next.blockWebRtc ? 'disable_non_proxied_udp' : 'default';
+    await ev((state) => chrome.storage.local.set(state), updates);
+
+    // The storage write finishes before the worker has applied the settings to Chrome.
+    await waitFor(async () => {
+      const [proxy, guards, allowances, webRtc] = await ev(() => Promise.all([
+        chrome.proxy.settings.get({}),
+        chrome.declarativeNetRequest.getDynamicRules(),
+        chrome.declarativeNetRequest.getSessionRules(),
+        chrome.privacy.network.webRTCIPHandlingPolicy.get({}),
+      ]));
+      return isDeepStrictEqual(proxy.value, expectedProxy) &&
+        isDeepStrictEqual(guards.toSorted((a, b) => a.id - b.id), expectedGuards) &&
+        (!modeChanged || allowances.length === 0) && webRtc.value === expectedWebRtc;
+    }, `Chrome did not apply settings ${JSON.stringify(updates)}`);
   };
   const badge = () => ev(() => chrome.action.getBadgeText({}));
   const page = await context.newPage();
@@ -192,7 +212,7 @@ test('extension runtime in Chromium', async (t) => {
     assert.equal((await visit('www.proxied.test'))?.status(), 200);
     await visit('cdn.direct.test');
     assert.deepEqual([...new Set(seen)], ['www.proxied.test']);
-    assert.equal(await badge(), 'A');
+    await waitFor(async () => (await badge()) === 'A', 'Auto badge not shown');
   });
 
   await t.test('page domains record proxied, direct, blocked and failed hosts', async () => {
@@ -273,7 +293,7 @@ test('extension runtime in Chromium', async (t) => {
     await visit('cdn.direct.test');
     await visit('127.0.0.1');
     assert.deepEqual([...new Set(seen)], ['cdn.direct.test']);
-    assert.equal(await badge(), 'G');
+    await waitFor(async () => (await badge()) === 'G', 'Global badge not shown');
   });
 
   await t.test('direct mode proxies nothing', async () => {
@@ -282,7 +302,7 @@ test('extension runtime in Chromium', async (t) => {
     await visit('www.proxied.test');
     assert.ok(page.url().startsWith(`chrome-extension://${extensionId}/confirm.html#`));
     assert.deepEqual(seen, []);
-    assert.equal(await badge(), '');
+    await waitFor(async () => (await badge()) === '', 'Direct badge not shown');
   });
 
   await t.test('Direct confirmation opens directly for this tab and entry only, or switches to Auto', async () => {
