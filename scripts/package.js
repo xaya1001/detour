@@ -1,14 +1,16 @@
 // Write dist/detour-<version>.zip with the contents of extension/ and LICENSE at the zip root.
 // Minimal zip writer (deflate) so no external tool or dependency is needed.
-import { readdirSync, readFileSync, statSync, mkdirSync, writeFileSync } from 'node:fs';
+import { readdirSync, readFileSync, statSync, mkdirSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join, relative, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { crc32, deflateRawSync } from 'node:zlib';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const source = join(root, 'extension');
+const dist = join(root, 'dist');
 const { version } = JSON.parse(readFileSync(join(source, 'manifest.json'), 'utf8'));
-const output = join(root, 'dist', `detour-${version}.zip`);
+const archive = `detour-${version}.zip`;
+const output = join(dist, archive);
 
 function walk(dir) {
   return readdirSync(dir)
@@ -90,7 +92,12 @@ const end = Buffer.concat([
   u16(0),
 ]);
 
-mkdirSync(dirname(output), { recursive: true });
+mkdirSync(dist, { recursive: true });
 writeFileSync(output, Buffer.concat([...localParts, centralDir, end]));
+for (const entry of readdirSync(dist, { withFileTypes: true })) {
+  if (entry.isFile() && entry.name.startsWith('detour-') && entry.name.endsWith('.zip') && entry.name !== archive) {
+    unlinkSync(join(dist, entry.name));
+  }
+}
 console.log(`${relative(root, output)}: ${files.length} files`);
 for (const [path] of files) console.log(`  ${path}`);
