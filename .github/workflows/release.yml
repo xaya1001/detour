@@ -19,7 +19,7 @@ jobs:
     timeout-minutes: 15
     concurrency:
       group: detour-release
-      queue: max
+      cancel-in-progress: false
     steps:
       - name: Wait for CI on this main commit
         timeout-minutes: 10
