@@ -1,6 +1,6 @@
 {
   "extDescription": {
-    "message": "指定域名经本地 SOCKS5 或 HTTP 代理访问，其余网址直连。"
+    "message": "指定域名经 SOCKS5、HTTP 或 HTTPS 代理访问，其余网址直连。"
   },
   "badgeProxyFailed": {
     "message": "Detour · 代理连接失败"
@@ -151,6 +151,24 @@
   },
   "proxySaved": {
     "message": "已保存：$1"
+  },
+  "proxyUsername": {
+    "message": "用户名"
+  },
+  "proxyPassword": {
+    "message": "密码"
+  },
+  "proxyKnock": {
+    "message": "敲门域名"
+  },
+  "proxyOptionsHint": {
+    "message": "留空可停用认证和敲门。凭据仅保存在本机浏览器配置中。"
+  },
+  "proxyInvalidUsername": {
+    "message": "填写密码时需要用户名，两项均不能含控制字符。"
+  },
+  "proxyInvalidKnock": {
+    "message": "请输入有效的非本地域名。"
   },
   "proxyInvalidHost": {
     "message": "地址无效：请填写域名或 IP 地址"

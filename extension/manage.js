@@ -22,6 +22,10 @@ const el = {
   proxyScheme: document.getElementById('proxy-scheme'),
   proxyHost: document.getElementById('proxy-host'),
   proxyPort: document.getElementById('proxy-port'),
+  proxyOptions: document.getElementById('proxy-options'),
+  proxyUsername: document.getElementById('proxy-username'),
+  proxyPassword: document.getElementById('proxy-password'),
+  proxyKnock: document.getElementById('proxy-knock'),
   proxyFeedback: document.getElementById('proxy-feedback'),
   blockWebRtc: document.getElementById('block-webrtc'),
   webRtcControl: document.getElementById('webrtc-control'),
@@ -39,10 +43,20 @@ async function load() {
   showProxy(state.proxy);
 }
 
+function updateProxyOptions() {
+  el.proxyOptions.hidden = el.proxyScheme.value === 'socks5';
+}
+
+el.proxyScheme.addEventListener('change', updateProxyOptions);
+
 function showProxy(proxy) {
   el.proxyScheme.value = proxy.scheme;
   el.proxyHost.value = proxy.host;
   el.proxyPort.value = String(proxy.port);
+  el.proxyUsername.value = proxy.username ?? '';
+  el.proxyPassword.value = proxy.password ?? '';
+  el.proxyKnock.value = proxy.knock ?? '';
+  updateProxyOptions();
 }
 
 async function checkWebRtcControl() {
@@ -174,9 +188,13 @@ el.proxyForm.addEventListener('submit', async (event) => {
     scheme: el.proxyScheme.value,
     host: el.proxyHost.value,
     port: el.proxyPort.value,
+    username: el.proxyUsername.value,
+    password: el.proxyPassword.value,
+    knock: el.proxyKnock.value,
   });
   if (error !== undefined) {
-    showFeedback(t(error === 'port' ? 'proxyInvalidPort' : 'proxyInvalidHost'), 'error', el.proxyFeedback);
+    const messages = { host: 'proxyInvalidHost', port: 'proxyInvalidPort', username: 'proxyInvalidUsername', knock: 'proxyInvalidKnock' };
+    showFeedback(t(messages[error]), 'error', el.proxyFeedback);
     return;
   }
   showProxy(proxy);

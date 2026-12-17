@@ -40,6 +40,7 @@
               <select id="proxy-scheme">
                 <option value="socks5">SOCKS5</option>
                 <option value="http">HTTP</option>
+                <option value="https">HTTPS</option>
               </select>
             </label>
             <label class="proxy-host">
@@ -51,6 +52,23 @@
               <input id="proxy-port" type="text" inputmode="numeric" autocomplete="off" />
             </label>
             <button type="submit" data-i18n="save"></button>
+          </div>
+          <div id="proxy-options" hidden>
+            <div class="proxy-fields">
+              <label>
+                <span data-i18n="proxyUsername"></span>
+                <input id="proxy-username" type="text" autocomplete="off" spellcheck="false" />
+              </label>
+              <label>
+                <span data-i18n="proxyPassword"></span>
+                <input id="proxy-password" type="password" autocomplete="new-password" />
+              </label>
+              <label>
+                <span data-i18n="proxyKnock"></span>
+                <input id="proxy-knock" type="text" placeholder="knock.example.com" autocomplete="off" spellcheck="false" />
+              </label>
+            </div>
+            <small data-i18n="proxyOptionsHint"></small>
           </div>
           <div id="proxy-feedback" class="feedback" aria-live="polite"></div>
         </form>

@@ -1,6 +1,6 @@
 {
   "extDescription": {
-    "message": "Route chosen domains through your local SOCKS5 or HTTP proxy; everything else connects directly."
+    "message": "Route chosen domains through your SOCKS5, HTTP or HTTPS proxy; everything else connects directly."
   },
   "badgeProxyFailed": {
     "message": "Detour · Proxy connection failed"
@@ -151,6 +151,24 @@
   },
   "proxySaved": {
     "message": "Saved: $1"
+  },
+  "proxyUsername": {
+    "message": "Username"
+  },
+  "proxyPassword": {
+    "message": "Password"
+  },
+  "proxyKnock": {
+    "message": "Knock domain"
+  },
+  "proxyOptionsHint": {
+    "message": "Leave blank to skip authentication and knocking. Credentials are saved only in this local browser profile."
+  },
+  "proxyInvalidUsername": {
+    "message": "A password requires a username. Neither field can contain control characters."
+  },
+  "proxyInvalidKnock": {
+    "message": "Enter a valid domain outside the local network."
   },
   "proxyInvalidHost": {
     "message": "Invalid host: enter a domain name or IP address"

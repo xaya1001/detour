@@ -2,9 +2,9 @@
 
 **English** · [简体中文](README.zh-CN.md)
 
-A small Chrome extension that sends the domains you choose through your local proxy and lets everything else connect directly.
+A small Chrome extension that sends the domains you choose through your proxy and lets everything else connect directly.
 
-If you run a local proxy (GOST, Clash, v2rayN, sing-box, …) and only want "these sites through the proxy, the rest direct", Detour does that one thing and stays out of the way.
+Use an existing local proxy or connect Chrome directly to a remote HTTPS proxy such as GOST.
 
 <p>
   <img src="docs/images/popup-en.png" alt="Popup" width="300">
@@ -16,7 +16,7 @@ If you run a local proxy (GOST, Clash, v2rayN, sing-box, …) and only want "the
 - **Three modes**: Auto (listed domains and all their subdomains use the proxy), Global (everything except localhost and LAN addresses), Direct.
 - **Direct-mode confirmation**: opening a listed site asks whether to switch to Auto or allow direct access for that list entry in this tab, until you close the tab, switch modes or restart Chrome.
   For a POST form, choose the route and submit the form again from the original page.
-- **SOCKS5 or HTTP proxy**, set on the options page. Default: SOCKS5 `127.0.0.1:12345`. Proxied hostnames are resolved by the proxy, not locally.
+- **SOCKS5, HTTP or HTTPS proxy**, set on the options page. Default: SOCKS5 `127.0.0.1:12345`. Proxied hostnames are resolved by the proxy, not locally.
 - **One-click add**: the popup shows whether the current site is proxied and adds or removes its registrable domain (`mail.google.com` → `google.com`, `www.google.com.hk` → `google.com.hk`, using the Public Suffix List).
 - **Domains on this page**: every domain the page requested, marked Proxied, Direct or Failed, each with an Add button. Useful for catching the CDN or API domain that keeps a site from loading.
 - **Badge count** (Auto mode): how many domains on the current page still go direct; red when one of them failed.
@@ -25,7 +25,7 @@ If you run a local proxy (GOST, Clash, v2rayN, sing-box, …) and only want "the
 - **Block direct WebRTC** (optional): keeps pages from learning your real IP through WebRTC.
 - English and Simplified Chinese UI, following the browser language.
 
-Chrome handles routing through its own proxy settings (a PAC script or fixed servers) and shows the confirmation page for listed top-level destinations in Direct mode. Everything stays in your browser: no accounts, no sync, no network calls of its own.
+Chrome handles routing through its own proxy settings (a PAC script or fixed servers) and shows the confirmation page for listed top-level destinations in Direct mode. Settings stay in your browser without cross-device sync. Detour only makes its own network requests when you enable knocking.
 
 ## Install
 
@@ -42,6 +42,12 @@ Chrome always connects directly to loopback and link-local addresses, including 
 
 Chrome lets only one extension control the proxy at a time. If the popup says another extension controls the proxy settings, disable the other proxy extension.
 
+## Proxy authentication and knocking
+
+For HTTP or HTTPS, enter a username and optional password under **Settings**. Leave both blank to skip automatic authentication. Detour stores them in your local Chrome profile without additional encryption. Use HTTPS for remote proxies so the connection to the proxy is encrypted.
+
+If GOST uses `probeResist` with `knock`, enter the configured knock domain. Leave it blank for ordinary proxies. On install, startup, proxy changes and leaving Direct, Detour requests `http://<knock>/` through the proxy so Chrome can answer its authentication challenge. Auto also proxies that exact host without adding it to your list. A repeated challenge stops the request and sets the failure badge.
+
 ## Badge
 
 | Badge | Meaning |
@@ -51,7 +57,7 @@ Chrome lets only one extension control the proxy at a time. If the popup says an
 | `2` (red) | …and at least one of them failed to load |
 | `G` | Global mode |
 | none | Direct mode |
-| `!` (red) | The proxy could not be reached |
+| `!` (red) | Proxy connection or authentication failed |
 
 ## Development
 
