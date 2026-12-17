@@ -166,6 +166,7 @@ button:disabled {
   cursor: default;
 }
 
+input[type="password"],
 input[type="text"],
 input[type="search"] {
   flex: 1;
@@ -270,6 +271,7 @@ body.manage {
   flex: 1 1 200px;
 }
 
+.manage input[type="password"],
 .manage input[type="text"],
 .manage input[type="search"] {
   padding: 8px 10px;
@@ -449,6 +451,15 @@ button.link {
   gap: 4px;
   color: var(--muted);
   font-size: 13px;
+}
+
+#proxy-options label {
+  flex: 1 1 180px;
+  min-width: 0;
+}
+
+#proxy-options small {
+  margin-top: 8px;
 }
 
 .proxy-fields .proxy-host {

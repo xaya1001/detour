@@ -47,7 +47,7 @@ async function setup(savedSession = {}) {
     privacy: { network: { webRTCIPHandlingPolicy: { set: async () => {}, clear: async () => {} } } },
     action: { setBadgeText: async () => {}, setBadgeBackgroundColor: async () => {}, setTitle: async () => {} },
     tabs: { get: async () => ({ url: activeFrame?.url }), query: async () => [{ id: 1 }], onUpdated: event(), onRemoved: event() },
-    webRequest: Object.fromEntries(['onBeforeRequest', 'onBeforeRedirect', 'onCompleted', 'onErrorOccurred'].map((name) => [name, event()])),
+    webRequest: Object.fromEntries(['onAuthRequired', 'onBeforeRequest', 'onBeforeRedirect', 'onCompleted', 'onErrorOccurred'].map((name) => [name, event()])),
     i18n: { getMessage: (key) => key },
   };
   globalThis.chrome = chrome;
@@ -210,4 +210,101 @@ test('Auto approval preserves Direct protection unless the expected PAC is effec
     assert.equal(c.storage.local.data.mode, 'direct');
     assert.equal(guard, true);
   }
+});
+
+test('only the configured proxy receives credentials, once per request', async () => {
+  const { chrome: c, request } = await setup();
+  const state = c.storage.local.data;
+  const proxy = { scheme: 'https', host: '[2001:db8::1]', port: 443, username: 'user' };
+  state.proxy = proxy;
+  const details = { ...request('auth', 'proxied.test'), isProxy: true, challenger: { host: '2001:DB8::1', port: 443 } };
+  const auth = (changes = {}) => new Promise((resolve) => c.webRequest.onAuthRequired.fire({ ...details, ...changes }, resolve));
+  assert.deepEqual(await auth({ isProxy: false }), {});
+  assert.deepEqual(await auth({ challenger: { host: '2001:db8::2', port: 443 } }), {});
+  assert.deepEqual(await auth({ challenger: { host: proxy.host, port: 80 } }), {});
+  state.mode = 'direct';
+  assert.deepEqual(await auth(), {});
+  state.mode = 'global';
+  state.proxy = { ...proxy, scheme: 'socks5' };
+  assert.deepEqual(await auth(), {});
+  state.proxy = { ...proxy, username: '' };
+  assert.deepEqual(await auth(), {});
+  state.proxy = proxy;
+  assert.deepEqual(await auth(), { authCredentials: { username: 'user', password: '' } });
+  assert.deepEqual(await auth(), { cancel: true });
+  await flush();
+  assert.ok(state.lastProxyError > 0);
+  state.proxy = { scheme: 'http', host: 'proxy.test', port: 80, username: 'new', password: ' padded ' };
+  for (const event of ['onErrorOccurred', 'onCompleted']) {
+    c.webRequest[event].fire(details);
+    assert.deepEqual(await auth({ challenger: { host: 'PROXY.TEST', port: 80 } }),
+      { authCredentials: { username: 'new', password: ' padded ' } });
+  }
+  await flush();
+});
+
+test('knock requires control, follows proxy changes and leaving Direct, and never clears failures', async (t) => {
+  const { chrome: c, request, commit } = await setup();
+  const state = c.storage.local.data;
+  state.proxy = { scheme: 'https', host: 'proxy.test', port: 443, knock: 'gate.test' };
+  const fetchMock = t.mock.method(globalThis, 'fetch', async () => ({})).mock;
+  let levelOfControl = 'controlled_by_other_extensions';
+  let value;
+  c.proxy.settings.set = async (settings) => { value = settings.value; };
+  c.proxy.settings.get = async () => ({ levelOfControl, value });
+  c.runtime.onInstalled.fire();
+  await flush();
+  assert.equal(fetchMock.callCount(), 0);
+  levelOfControl = 'controlled_by_this_extension';
+  c.runtime.onStartup.fire();
+  c.runtime.onInstalled.fire();
+  await flush();
+  assert.equal(fetchMock.callCount(), 1);
+  const [url, { signal, ...options }] = fetchMock.calls[0].arguments;
+  assert.equal(url, 'http://gate.test/');
+  assert.ok(signal instanceof AbortSignal);
+  assert.deepEqual(options, { mode: 'no-cors', cache: 'no-store', redirect: 'manual' });
+
+  const change = async (key, newValue) => {
+    const oldValue = state[key];
+    state[key] = newValue;
+    c.storage.onChanged.fire({ [key]: { oldValue, newValue } }, 'local');
+    await flush();
+  };
+  await change('mode', 'global');
+  await change('domains', ['other.test']);
+  assert.equal(fetchMock.callCount(), 1);
+  const knock = { ...request('gate', 'gate.test'), tabId: -1 };
+  c.webRequest.onCompleted.fire({ ...knock, statusCode: 502 });
+  await flush();
+  assert.equal(state.lastProxyError, undefined);
+  c.webRequest.onErrorOccurred.fire({ ...knock, error: 'net::ERR_PROXY_CONNECTION_FAILED' });
+  await flush();
+  const failure = state.lastProxyError;
+  assert.ok(failure > 0);
+  c.webRequest.onCompleted.fire({ ...knock, statusCode: 200 });
+  await flush();
+  assert.equal(state.lastProxyError, failure);
+  assert.equal(c.storage.session.data['page:-1'], undefined);
+  await change('proxy', { ...state.proxy, username: 'user' });
+  assert.equal(fetchMock.callCount(), 2);
+  await change('mode', 'direct');
+  await change('proxy', { ...state.proxy, port: 8443 });
+  assert.equal(fetchMock.callCount(), 2);
+  await change('mode', 'auto');
+  assert.equal(fetchMock.callCount(), 3);
+  await change('mode', 'direct');
+  const confirm = c.runtime.getURL('confirm.html') + '#https://other.test/';
+  commit(confirm, 'current');
+  const save = c.storage.local.set;
+  c.storage.local.set = async (values) => {
+    const oldValue = state.mode;
+    await save(values);
+    if ('mode' in values) c.storage.onChanged.fire({ mode: { oldValue, newValue: state.mode } }, 'local');
+  };
+  const reply = await new Promise((resolve) => c.runtime.onMessage.fire({ type: 'confirm-direct', action: 'auto' },
+    { tab: { id: 1 }, url: confirm, frameId: 0, documentId: 'current' }, resolve));
+  assert.equal(reply.ok, true);
+  await flush();
+  assert.equal(fetchMock.callCount(), 4);
 });

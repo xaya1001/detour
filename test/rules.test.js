@@ -13,6 +13,7 @@ import {
   buildPacScript,
   buildProxyConfig,
   exportDomains,
+  formatProxy,
   importDomains,
   isConnectionFailure,
   isProxiedHost,
@@ -127,7 +128,42 @@ test('PAC script routes listed domains to the proxy and everything else DIRECT',
   assert.equal(vm.runInContext('FindProxyForURL("https://www.google.com/", "www.google.com")', http), 'PROXY 192.168.1.2:7890');
 });
 
-test('parseProxy: SOCKS5 or HTTP, domain or IP host, port 1-65535; invalid stored proxy falls back to the default', () => {
+test('HTTP proxy credentials and knock are optional, validated and absent for SOCKS5', () => {
+  const base = { scheme: 'http', host: 'proxy.test', port: 8080 };
+  const options = { username: '  user  ', password: ' padded ', knock: ' Gate.Example.TEST. ' };
+  assert.deepEqual(parseProxy({ ...base, ...options }).proxy, {
+    ...base, username: 'user', password: options.password, knock: 'gate.example.test',
+  });
+  assert.deepEqual(parseProxy({ ...base, username: ' ', password: '', knock: ' ' }).proxy, base);
+  assert.deepEqual(parseProxy({ ...DEFAULT_PROXY, ...options }).proxy, DEFAULT_PROXY);
+  for (const invalid of [{ password: 'x', username: ' ' }, { username: 1 }, { password: false },
+    { username: 'u\r' }, { username: 'u\n' }, { username: 'u', password: 'x\0' }, { username: 'u', password: 'x\t' }]) {
+    assert.deepEqual(parseProxy({ ...base, ...invalid }), { error: 'username' });
+  }
+  for (const knock of [1, 'bad host', 'localhost', '127.0.0.1', '10.1.2.3', 'lan.local', '[::1]', 'intranet']) {
+    assert.deepEqual(parseProxy({ ...base, knock }), { error: 'knock' });
+  }
+});
+
+test('HTTPS PAC routes the exact knock host without extending the list or exposing credentials', () => {
+  const endpoint = { scheme: 'https', host: 'proxy.test', port: 443 };
+  const proxy = { ...endpoint, username: 'fixture-user', password: 'fixture-value', knock: 'gate.test' };
+  const domains = ['listed.test'];
+  const state = sanitizeState({ mode: 'auto', domains, proxy });
+  assert.deepEqual(state.proxy, proxy);
+  assert.equal(formatProxy(proxy), 'HTTPS proxy.test:443');
+  assert.deepEqual(buildProxyConfig({ ...state, mode: 'global' }).rules.singleProxy, endpoint);
+  const { data } = buildProxyConfig(state).pacScript;
+  assert.ok(!data.includes(proxy.username) && !data.includes(proxy.password));
+  const context = vm.createContext({});
+  vm.runInContext(data, context);
+  for (const host of ['Gate.TEST.', 'sub.listed.test']) assert.equal(context.FindProxyForURL('', host), 'HTTPS proxy.test:443');
+  assert.equal(context.FindProxyForURL('', 'sub.gate.test'), 'DIRECT');
+  assert.equal(isProxiedHost('auto', state.domains, proxy.knock), false);
+  assert.deepEqual(state.domains, domains);
+});
+
+test('parseProxy: supported schemes, domain or IP host, port 1-65535; invalid stored proxy falls back to the default', () => {
   assert.deepEqual(parseProxy({ scheme: 'http', host: ' LocalHost ', port: '8080' }), {
     proxy: { scheme: 'http', host: 'localhost', port: 8080 },
   });
@@ -138,7 +174,7 @@ test('parseProxy: SOCKS5 or HTTP, domain or IP host, port 1-65535; invalid store
   assert.deepEqual(parseProxy({ scheme: 'socks5', host: '127.0.0.1', port: '0' }), { error: 'port' });
   assert.deepEqual(parseProxy({ scheme: 'socks5', host: '127.0.0.1', port: '65536' }), { error: 'port' });
   assert.deepEqual(parseProxy({ scheme: 'socks5', host: '127.0.0.1', port: '8.5' }), { error: 'port' });
-  assert.deepEqual(parseProxy({ scheme: 'https', host: '127.0.0.1', port: '443' }), { error: 'scheme' });
+  assert.deepEqual(parseProxy({ scheme: 'ftp', host: '127.0.0.1', port: '443' }), { error: 'scheme' });
 
   assert.deepEqual(sanitizeState({}).proxy, DEFAULT_PROXY);
   assert.deepEqual(sanitizeState({ proxy: { scheme: 'socks5', host: 'bad host', port: 1 } }).proxy, DEFAULT_PROXY);

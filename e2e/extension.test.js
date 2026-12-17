@@ -118,6 +118,32 @@ function startHttpProxy(sitePort, seen) {
   return new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve(server)));
 }
 
+// Challenge only the knock host. Other unauthenticated requests see a decoy response.
+async function startKnockProxy(t, password) {
+  const expected = 'Basic ' + Buffer.from(`user:${password}`).toString('base64');
+  const visits = [];
+  const server = http.createServer((req, res) => {
+    const host = new URL(req.url).hostname;
+    const header = req.headers['proxy-authorization'];
+    const authorized = header === expected;
+    visits.push({ host, authorized, attempted: Boolean(header) });
+    if (authorized) {
+      res.writeHead(host === 'gate.test' ? 502 : 200);
+    } else if (host === 'gate.test') {
+      res.writeHead(407, { 'Proxy-Authenticate': 'Basic realm="detour-test"' });
+    } else {
+      res.writeHead(404);
+    }
+    res.end('fixture');
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => {
+    server.closeAllConnections();
+    server.close();
+  });
+  return { port: server.address().port, visits };
+}
+
 const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 async function waitFor(check, message) {
@@ -187,7 +213,7 @@ test('extension runtime in Chromium', async (t) => {
       return isDeepStrictEqual(proxy.value, expectedProxy) &&
         isDeepStrictEqual(guards.toSorted((a, b) => a.id - b.id), expectedGuards) &&
         (!modeChanged || allowances.length === 0) && webRtc.value === expectedWebRtc;
-    }, `Chrome did not apply settings ${JSON.stringify(updates)}`);
+    }, `Chrome did not apply settings ${Object.keys(updates).join(', ')}`);
   };
   const badge = () => ev(() => chrome.action.getBadgeText({}));
   const page = await context.newPage();
@@ -595,6 +621,60 @@ test('extension runtime in Chromium', async (t) => {
 
     await ev(() => chrome.storage.local.remove('proxy'));
     await setState({ mode: 'auto' });
+  });
+
+  await t.test('HTTPS settings persist and reach the effective PAC and fixed proxy', async () => {
+    const manage = context.pages().find((p) => p.url().endsWith('manage.html'));
+    await setState({ mode: 'direct' });
+    await manage.reload();
+    await manage.waitForFunction(() => document.querySelector('#proxy-port').value === '12345');
+    assert.equal(await manage.isVisible('#proxy-password'), false);
+    await manage.selectOption('#proxy-scheme', 'https');
+    const password = crypto.randomUUID();
+    await manage.fill('#proxy-username', 'user');
+    await manage.fill('#proxy-password', password);
+    await manage.fill('#proxy-port', String(httpProxy.address().port));
+    await manage.fill('#proxy-knock', 'Gate.test');
+    await manage.click('#proxy-form button');
+    await waitFor(() => ev(async () => (await chrome.storage.local.get('proxy')).proxy?.scheme === 'https'), 'HTTPS not saved');
+    await manage.reload();
+    await manage.waitForFunction(() => document.querySelector('#proxy-knock').value === 'gate.test');
+    assert.equal(await manage.inputValue('#proxy-username'), 'user');
+    assert.ok(await manage.inputValue('#proxy-password') === password);
+    await manage.selectOption('#proxy-scheme', 'socks5');
+    assert.equal(await manage.isVisible('#proxy-options'), false);
+    await manage.selectOption('#proxy-scheme', 'https');
+    // Verify the effective HTTPS configuration without knocking on a plain HTTP fixture.
+    await manage.fill('#proxy-knock', '');
+    await manage.click('#proxy-form button');
+    await waitFor(() => ev(async () => !(await chrome.storage.local.get('proxy')).proxy.knock), 'knock still enabled');
+    await setState({ mode: 'auto', domains: ['proxied.test'] });
+    await setState({ mode: 'global' });
+    await setState({ mode: 'direct' });
+    await ev(() => chrome.storage.local.remove('proxy'));
+  });
+
+  await t.test('automatic knock unlocks a disguised proxy and rejected credentials stop after one attempt', async (t) => {
+    const password = crypto.randomUUID();
+    const good = await startKnockProxy(t, password);
+    const bad = await startKnockProxy(t, crypto.randomUUID());
+    const proxy = { scheme: 'http', host: '127.0.0.1', port: good.port };
+    await setState({ mode: 'auto', proxy, domains: ['proxied.test'], lastProxyError: null });
+    assert.equal((await visit('www.proxied.test', '/?before-knock'))?.status(), 404);
+    const manage = context.pages().find((p) => p.url().endsWith('manage.html'));
+    await manage.waitForFunction((port) => document.querySelector('#proxy-port').value === String(port), good.port);
+    await manage.fill('#proxy-username', 'user');
+    await manage.fill('#proxy-password', password);
+    await manage.fill('#proxy-knock', 'gate.test');
+    await manage.click('#proxy-form button');
+    await waitFor(() => good.visits.some((v) => v.host === 'gate.test' && v.authorized), 'knock did not authenticate');
+    assert.equal((await visit('www.proxied.test', '/?after-knock'))?.status(), 200);
+    assert.ok(good.visits.some((v) => v.host === 'www.proxied.test' && v.authorized));
+    await setState({ proxy: { ...proxy, port: bad.port, username: 'user', password, knock: 'gate.test' }, lastProxyError: null });
+    await waitFor(async () => await badge() === '!', 'missing authentication failure badge');
+    assert.equal(bad.visits.filter((v) => v.attempted).length, 1);
+    await ev(() => chrome.storage.local.remove('proxy'));
+    await setState({ mode: 'auto', lastProxyError: null });
   });
 
   await t.test('WebRTC toggle restricts WebRTC to proxied connections', async () => {

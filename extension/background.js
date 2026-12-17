@@ -1,6 +1,6 @@
 import { t } from './lib/i18n.js';
 import { commitPage, pageKey, recordPageRequest, removeTab } from './lib/page-store.js';
-import { STATE_KEYS, badgeFor, buildDirectAllowRule, buildDirectConfirmRules, buildProxyConfig, coveringEntries, isConnectionFailure, isProxiedHost, sanitizeState } from './lib/rules.js';
+import { STATE_KEYS, badgeFor, buildDirectAllowRule, buildDirectConfirmRules, buildProxyConfig, coveringEntries, isConnectionFailure, isProxiedHost, parseProxy, sanitizeState } from './lib/rules.js';
 
 async function readState() {
   return sanitizeState(await chrome.storage.local.get([...STATE_KEYS]));
@@ -80,12 +80,39 @@ function refreshTabBadge(tabId) {
   });
 }
 
-function sync(clearAllowances = false) {
+let knockedProxy;
+let knockController;
+
+async function syncKnock({ mode, proxy }, trigger) {
+  const enabled = mode !== 'direct' && proxy.scheme !== 'socks5' && proxy.knock;
+  if (enabled && !trigger) return;
+  if (enabled && knockedProxy && ['scheme', 'host', 'port', 'username', 'password', 'knock']
+    .every((key) => proxy[key] === knockedProxy[key])) return;
+  knockController?.abort();
+  knockedProxy = undefined;
+  if (!enabled) return;
+
+  const settings = await chrome.proxy.settings.get({ incognito: chrome.extension.inIncognitoContext });
+  if (settings.levelOfControl !== 'controlled_by_this_extension') return;
+  knockedProxy = proxy;
+  const controller = new AbortController();
+  knockController = controller;
+  const timeout = setTimeout(() => controller.abort(), 10000);
+  // Authentication runs while this fetch is pending. Network failures arrive via webRequest.
+  fetch(`http://${proxy.knock}/`, {
+    mode: 'no-cors', cache: 'no-store', redirect: 'manual', signal: controller.signal,
+  }).catch(() => {}).finally(() => clearTimeout(timeout));
+}
+
+function sync(clearAllowances = false, triggerKnock = true) {
   enqueue(async () => {
     const state = await readState();
     const results = await Promise.allSettled([applyProxy(state), applyWebRtc(state), applyDirectConfirm(state, clearAllowances)]);
     for (const result of results) if (result.status === 'rejected') console.error(result.reason);
-    await updateBadge(state);
+    await Promise.all([
+      updateBadge(state),
+      results[0].status === 'fulfilled' && syncKnock(state, triggerKnock),
+    ]);
   });
 }
 
@@ -126,7 +153,7 @@ chrome.storage.onChanged.addListener((changes, area) => {
   }
   if (area !== 'local') return;
   if (['mode', 'domains', 'proxy', 'blockWebRtc'].some((key) => key in changes)) {
-    sync('mode' in changes);
+    sync('mode' in changes, 'proxy' in changes || changes.mode?.oldValue === 'direct');
   } else if ('lastProxyError' in changes) {
     refreshBadge();
   }
@@ -207,18 +234,40 @@ chrome.tabs.onRemoved.addListener((tabId) => {
   });
 });
 
+const attempted = new Set();
+
+chrome.webRequest.onAuthRequired.addListener((details, callback) => {
+  const { requestId, challenger } = details;
+  if (!details.isProxy) return callback({});
+  if (attempted.has(requestId)) {
+    enqueue(recordProxyError);
+    return callback({ cancel: true });
+  }
+  readState().then(({ mode, proxy }) => {
+    if (mode === 'direct' || proxy.scheme === 'socks5' || !proxy.username ||
+        challenger?.port !== proxy.port ||
+        parseProxy({ scheme: proxy.scheme, host: challenger.host, port: challenger.port }).proxy?.host !== proxy.host) {
+      return callback({});
+    }
+    attempted.add(requestId);
+    callback({ authCredentials: { username: proxy.username, password: proxy.password ?? '' } });
+  }, () => callback({}));
+}, { urls: ['<all_urls>'] }, ['asyncBlocking']);
+
 function recordRequest(details, outcome) {
+  if (outcome === 'complete' || outcome === 'error') attempted.delete(details.requestId);
   enqueue(async () => {
     const host = hostOf(details.url);
     if (!host) return;
     const state = await readState();
-    let proxied = isProxiedHost(state.mode, state.domains, host);
+    const knock = details.tabId === -1 && host === state.proxy.knock && state.mode !== 'direct';
+    let proxied = knock || isProxiedHost(state.mode, state.domains, host);
     if (details.tabId >= 0) {
       const failed = outcome === 'error' && isConnectionFailure(details.error);
       proxied = await recordPageRequest(details, outcome, proxied, failed);
     }
     if (outcome === 'error' && proxied && PROXY_ERROR_RE.test(details.error)) await recordProxyError();
-    if (outcome === 'complete' && proxied && !details.fromCache && state.lastProxyError !== null) await clearProxyError();
+    if (outcome === 'complete' && details.tabId >= 0 && details.statusCode !== 407 && proxied && !details.fromCache && state.lastProxyError !== null) await clearProxyError();
   });
 }
 

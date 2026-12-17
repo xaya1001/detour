@@ -5,7 +5,7 @@ import { PSL_RULES } from './psl-data.js';
 
 const PUBLIC_SUFFIX_RULES = new Set(PSL_RULES.split('\n'));
 
-export const PROXY_SCHEMES = Object.freeze(['socks5', 'http']);
+export const PROXY_SCHEMES = Object.freeze(['socks5', 'http', 'https']);
 export const DEFAULT_PROXY = Object.freeze({ scheme: 'socks5', host: '127.0.0.1', port: 12345 });
 export const MODES = Object.freeze(['auto', 'global', 'direct']);
 export const DEFAULT_STATE = Object.freeze({
@@ -222,7 +222,7 @@ export function isProxiedHost(mode, domains, host) {
 /**
  * Validate proxy settings from the manage form or storage.
  * Host: domain name, IPv4 or IPv6 (stored in brackets). Port: integer 1-65535.
- * Returns { proxy } or { error: 'scheme' | 'host' | 'port' }.
+ * Returns { proxy } or { error: 'scheme' | 'host' | 'port' | 'username' | 'knock' }.
  */
 export function parseProxy(input) {
   if (!PROXY_SCHEMES.includes(input?.scheme)) return { error: 'scheme' };
@@ -235,7 +235,21 @@ export function parseProxy(input) {
   if (host === null) return { error: 'host' };
   const port = String(input.port ?? '').trim();
   if (!/^\d{1,5}$/.test(port) || Number(port) < 1 || Number(port) > 65535) return { error: 'port' };
-  return { proxy: { scheme: input.scheme, host, port: Number(port) } };
+  const proxy = { scheme: input.scheme, host, port: Number(port) };
+  if (proxy.scheme === 'socks5') return { proxy };
+
+  const { username = '', password = '', knock = '' } = input;
+  const controls = /[\x00-\x1f\x7f-\x9f]/;
+  if (typeof username !== 'string' || typeof password !== 'string' ||
+      controls.test(username) || controls.test(password) || (password && !username.trim())) return { error: 'username' };
+  if (username.trim()) proxy.username = username.trim();
+  if (password) proxy.password = password;
+  if (typeof knock !== 'string') return { error: 'knock' };
+  if (knock.trim()) {
+    proxy.knock = normalizeDomain(knock);
+    if (!proxy.knock || isGlobalBypass(proxy.knock)) return { error: 'knock' };
+  }
+  return { proxy };
 }
 
 /** Proxy as shown to the user, e.g. "SOCKS5 127.0.0.1:12345". */
@@ -243,23 +257,26 @@ export function formatProxy(proxy) {
   return `${proxy.scheme.toUpperCase()} ${proxy.host}:${proxy.port}`;
 }
 
-/** PAC result for the proxy: "SOCKS5 host:port" or "PROXY host:port" (no DIRECT fallback). */
+/** PAC result for the proxy: "SOCKS5 host:port", "PROXY host:port" or "HTTPS host:port" (no DIRECT fallback). */
 export function pacToken(proxy) {
-  return `${proxy.scheme === 'http' ? 'PROXY' : 'SOCKS5'} ${proxy.host}:${proxy.port}`;
+  return proxy.scheme === 'http' ? `PROXY ${proxy.host}:${proxy.port}` : formatProxy(proxy);
 }
 
-/** PAC script for auto mode. Listed domains and subdomains -> the proxy, everything else -> DIRECT. */
+/** PAC script for auto mode. Match the knock host exactly, independent of list coverage. */
 export function buildPacScript(domains, proxy) {
   const list = JSON.stringify([...domains]);
+  const token = JSON.stringify(pacToken(proxy));
+  const knock = proxy.scheme !== 'socks5' && proxy.knock;
   return [
     `var DOMAINS = ${list};`,
     'function FindProxyForURL(url, host) {',
     '  host = host.toLowerCase().replace(/\\.+$/, "");',
     '  if (host.indexOf(":") !== -1 && host.charAt(0) !== "[") host = "[" + host + "]";',
+    ...(knock ? [`  if (host === ${JSON.stringify(knock)}) return ${token};`] : []),
     '  for (var i = 0; i < DOMAINS.length; i++) {',
     '    var d = DOMAINS[i];',
     '    if (host === d || host.length > d.length && host.substring(host.length - d.length - 1) === "." + d) {',
-    `      return ${JSON.stringify(pacToken(proxy))};`,
+    `      return ${token};`,
     '    }',
     '  }',
     '  return "DIRECT";',
@@ -275,7 +292,7 @@ export function buildProxyConfig({ mode, domains, proxy }) {
     case 'global':
       return {
         mode: 'fixed_servers',
-        rules: { singleProxy: { ...proxy }, bypassList: [...GLOBAL_BYPASS_LIST] },
+        rules: { singleProxy: { scheme: proxy.scheme, host: proxy.host, port: proxy.port }, bypassList: [...GLOBAL_BYPASS_LIST] },
       };
     case 'direct':
       return { mode: 'direct' };
